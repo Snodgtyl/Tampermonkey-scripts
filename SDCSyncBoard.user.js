@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDC Sync Board
 // @namespace    https://fclm-portal.amazon.com
-// @version      15.66.2
+// @version      15.68.13
 // @description  Full shift sync board dashboard on FCLM - IB/OB/Sort metrics, CPLH, Support Teams
 // @author       snodgtyl
 // @updateURL    https://raw.githubusercontent.com/Snodgtyl/Tampermonkey-scripts/main/SDCSyncBoard.user.js
@@ -9,6 +9,7 @@
 // @match        https://fclm-portal.amazon.com/*
 // @match        https://oculus.qubit.amazon.dev/transship/*
 // @match        https://portal.sandop.a2z.com/*
+// @match        https://perfectmile.a2z.com/*
 // @match        https://outlook.office.com/*
 // @match        https://outlook.office365.com/*
 // @match        https://outlook.cloud.microsoft/*
@@ -70,6 +71,14 @@ try{
         return; // SandOP path is fully handled by the collector — do NOT build the FCLM board.
     }
 }catch(e){ /* if location is unreadable, fall through to FCLM behavior */ }
+// (15.67.0) PerfectMile (SDC Quality dashboard): same-origin DIOT collector -> GM storage sb_diot_v2 (15.68.3; was sb_diot_v1);
+// RETURN before any FCLM bootstrapping. TDZ: runs before `const SB_DEBUG` — never call dbg() here.
+try{
+    if(window.location.hostname==='perfectmile.a2z.com'){
+        try{ sbRunPerfectMileDiotCollector(); }catch(e){ try{console.warn('[SB-DIOT-Collector] fatal (ignored):',e&&e.message);}catch(_){ } }
+        return; // PerfectMile path is fully handled by the collector — do NOT build the FCLM board.
+    }
+}catch(e){ /* fall through */ }
 // (15.57.0) Outlook on the web (new Outlook): fill the EOS Wash compose opened by the board's Email
 // button. Acts ONLY in the top frame and ONLY when a fresh (< 15 min) GM entry exists; otherwise does
 // nothing at all. Always RETURNS before any FCLM bootstrapping. TDZ: never call dbg() here.
@@ -329,7 +338,7 @@ const FASTSTART_LOG_KEY='syncboard_fastStartLog_v1';
 // as the SOS / Fast Start posts (no Google, no third-party storage — Amazon-friendly). The URL is
 // baked in as the DEFAULT so tracking runs for every user with no Settings step; a Settings field
 // remains an optional per-browser override. Blank = tracking disabled. ---
-const SB_VERSION='15.66.2';   // keep in sync with the @version header; recorded on each usage ping
+const SB_VERSION='15.68.13';   // keep in sync with the @version header; recorded on each usage ping
 const METRICS_URL_KEY='syncboard_metrics_url';
 // Usage Slack webhook, lightly obfuscated (base64 of the trigger path, reassembled at runtime) so
 // it isn't a plainly-greppable URL in the shared file — NOT security, just out of plain sight.
@@ -411,6 +420,76 @@ function cmpVersion(a,b){
     for(let i=0;i<Math.max(pa.length,pb.length);i++){const x=pa[i]||0,y=pb[i]||0;if(x<y)return -1;if(x>y)return 1;}
     return 0;
 }
+// ── QOL-ONBOARD (15.68.0) ──
+// Install state (design §9.1, §9.2). GM sb_install_v1 + sb_last_version_v1, mirrored to FCLM
+// localStorage syncboard_install_v1 (a delete-and-reinstall clears GM storage, not localStorage).
+// sbInstallRecognize runs once per board open at the start of launch(), BEFORE initBoard writes
+// sb_board_site. This build only records the state; there is no welcome or What's New UI yet.
+const SB_INSTALL_KEY='sb_install_v1';
+const SB_LAST_VERSION_KEY='sb_last_version_v1';
+const SB_ANN_ACK_KEY='sb_ann_ack_v1';
+const SB_INSTALL_MIRROR_KEY='syncboard_install_v1';
+const SB_ONBOARD_STATES=['pending','shown','completed','skipped','not-required'];
+const SB_LEGACY_GM_KEYS=['sb_board_site','sb_diot_v1','sb_eos_pxt_v1','sb_ipt_cleanup_sdf4_v1'];
+// Result of the last sbInstallRecognize(): {install, lastVersion, source:'gm'|'mirror'|'created'|'error'}.
+// install===null (source 'error') means: treat as an existing install, no automatic dialogs this open.
+let sbInstallState=null;
+function sbInstallParse(v){if(typeof v==='string'){try{v=JSON.parse(v);}catch(e){return null;}}return(v&&typeof v==='object')?v:null;}
+function sbInstallValid(o){
+    return !!o&&typeof o==='object'&&o.v===1&&(o.kind==='new'||o.kind==='legacy')&&typeof o.recognizedAt==='number'
+        &&(o.firstVersion===null||typeof o.firstVersion==='string')&&typeof o.annBaseline==='string'
+        &&SB_ONBOARD_STATES.indexOf(o.onboarding)!==-1&&(o.onboardingAt===null||typeof o.onboardingAt==='number');
+}
+// Signs of earlier use (Requirement 16.3, D-16 as designed): fixed GM keys, or any FCLM localStorage key
+// starting with syncboard_ or sb_.
+function sbInstallLegacySignals(){
+    if(SB_LEGACY_GM_KEYS.some(k=>GM_getValue(k,null)!=null))return true;
+    for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k&&(k.indexOf('syncboard_')===0||k.indexOf('sb_')===0))return true;}
+    return false;
+}
+function sbInstallRecognize(){
+    try{
+        const gmRaw=sbInstallParse(GM_getValue(SB_INSTALL_KEY,null));
+        let mRaw=null;try{mRaw=sbInstallParse(localStorage.getItem(SB_INSTALL_MIRROR_KEY));}catch(e){mRaw=null;}
+        let ack=GM_getValue(SB_ANN_ACK_KEY,null), lastVersion=GM_getValue(SB_LAST_VERSION_KEY,null);
+        let st=sbInstallValid(gmRaw)?gmRaw:null, source=st?'gm':'';
+        if(!st&&mRaw&&sbInstallValid(mRaw.install)){
+            // Reinstall: GM state is gone but the localStorage mirror survived. Restore GM from it.
+            st=mRaw.install;source='mirror';
+            GM_setValue(SB_INSTALL_KEY,st);
+            if(typeof mRaw.lastVersion==='string'&&(typeof lastVersion!=='string'||cmpVersion(mRaw.lastVersion,lastVersion)>0))lastVersion=mRaw.lastVersion;
+            if(!Array.isArray(ack)&&Array.isArray(mRaw.ack)){ack=mRaw.ack.filter(v=>typeof v==='string').slice(-50);GM_setValue(SB_ANN_ACK_KEY,ack);}
+        }
+        if(!st){
+            // A shown/completed/skipped/not-required value in either (invalid) copy is never downgraded to pending.
+            const keep=[gmRaw,mRaw&&mRaw.install].map(o=>o&&o.onboarding).find(v=>v&&v!=='pending'&&SB_ONBOARD_STATES.indexOf(v)!==-1)||null;
+            const now=Date.now();
+            st=sbInstallLegacySignals()
+                ?{v:1,kind:'legacy',recognizedAt:now,firstVersion:null,annBaseline:'15.66.0',onboarding:'not-required',onboardingAt:null}
+                :{v:1,kind:'new',recognizedAt:now,firstVersion:SB_VERSION,annBaseline:SB_VERSION,onboarding:'pending',onboardingAt:null};
+            if(keep)st.onboarding=keep;
+            source='created';
+            GM_setValue(SB_INSTALL_KEY,st);
+        }
+        // Last recognized version: raised to SB_VERSION, never lowered by a downgrade.
+        if(typeof lastVersion!=='string'||cmpVersion(SB_VERSION,lastVersion)>0)lastVersion=SB_VERSION;
+        if(GM_getValue(SB_LAST_VERSION_KEY,null)!==lastVersion)GM_setValue(SB_LAST_VERSION_KEY,lastVersion);
+        const mirror=JSON.stringify({install:st,lastVersion:lastVersion,ack:Array.isArray(ack)?ack:[]});
+        try{if(localStorage.getItem(SB_INSTALL_MIRROR_KEY)!==mirror)localStorage.setItem(SB_INSTALL_MIRROR_KEY,mirror);}catch(e){console.warn('[SB-INSTALL]',e);}
+        sbInstallState={install:st,lastVersion:lastVersion,source:source};
+        dbg('[SB-INSTALL]',source,st.kind,st.onboarding,lastVersion);
+    }catch(e){
+        console.warn('[SB-INSTALL]',e);
+        sbInstallState={install:null,lastVersion:null,source:'error'};
+    }
+    return sbInstallState;
+}
+// ── QOL-FEATURES (15.68.0) ──
+// Per-feature defaults (design §10, D-23). A release can ship a feature off by flipping its default.
+// This build returns the default only; the per-user syncboard_features_v1 overrides and the Settings
+// switches are added in task 5.5.
+const SB_FEATURE_DEFAULTS=Object.freeze({planner:true,clawSim:true,handoff:true,countdown:true,history:true,palette:true,autoWelcome:true,autoWhatsNew:true});
+function sbFeatureOn(id){return SB_FEATURE_DEFAULTS[id]===true;}
 // Fire-and-forget: fetch the remote @version and act if we're behind. Safe/no-throw.
 function checkForUpdate(){
     try{
@@ -1210,7 +1289,7 @@ function parseICQARowFull(doc){
     return{vol,hrs,rate,planHrs};
 }
 
-async function fetchPeriod(site,startDate,sched){
+async function fetchPeriod(site,startDate,sched,opt){
     const sh=sched.sh,sm=sched.sm,eh=sched.eh,em=sched.em;
     // For night shift periods after midnight, adjust the start date to next day
     let sDate=new Date(startDate);
@@ -1224,6 +1303,8 @@ async function fetchPeriod(site,startDate,sched){
     urls.palletizeTote=buildFnUrl(site,PROCESS_IDS.palletizeTote,sDate,sh,sm,eDate,eh,em);
     // OB NTP (Pack & Ship) report. Parsed by parseObNtp below.
     urls.obNtp=buildFnUrl(site,PROCESS_IDS.obNtp,sDate,sh,sm,eDate,eh,em);
+    // (15.68.11) History tab: opt.only = report keys to fetch (e.g. ['ppr','stow','palletStow']); opt.fail collects failed keys.
+    if(opt&&Array.isArray(opt.only))Object.keys(urls).forEach(k=>{if(opt.only.indexOf(k)===-1)delete urls[k];});
     const res={};
     // Dispatch each report to its parser. PPR uses parsePPR; the split TO reports use their own
     // parsers; everything else (incl. each sort_* path) uses the generic fn-rollup parser.
@@ -1231,23 +1312,271 @@ async function fetchPeriod(site,startDate,sched){
         if(k==='sort_rcSortSupport'){const base=parseFnRollup(h);base.totes=parseToteWrangled(h);return base;}
         return parseFnRollup(h);};
     const emptyFor=(k)=>{if(k==='ppr')return{ibPlannedHrs:0,ibActualHrs:0,obPlannedHrs:0,obActualHrs:0,daTransferHrs:0,daTransferPlan:0,caseStowReserveHrs:0,throughputVol:0,throughputHrs:0,totHrs:0};if(k==='toFluidLoad')return{jobs:0,caseUnits:0,eachUnits:0,jph:0,fluidToteUnits:0,directHours:0,headcount:0};if(k==='toDock')return{caseUnits:0,palletUnits:0,jobs:0,directHours:0,headcount:0};if(k==='palletizeTote')return{jobs:0,directHours:0,headcount:0};if(k==='obNtp')return{packed:0,shipped:0,combined:0,directHours:0,rate:0,headcount:0};return{totalUnits:0,directHours:0,rate:0,headcount:0};};
-    await Promise.all(Object.entries(urls).map(async([k,u])=>{try{const h=await fetchHTML(u);res[k]=parseFor(k,h);}catch(e){console.warn('[SB]',k,e.message);res[k]=emptyFor(k);}}));
+    await Promise.all(Object.entries(urls).map(async([k,u])=>{try{const h=await fetchHTML(u);res[k]=parseFor(k,h);}catch(e){console.warn('[SB]',k,e.message);res[k]=emptyFor(k);if(opt&&opt.fail)opt.fail.push(k);}}));
     res.sort=aggregateSort(res);
     return res;
 }
 
+// ==== (15.68.11) HISTORY TAB: week-to-date INBOUND | NTP, (15.68.12) DA | NTP and (15.68.13) SITE per shift, on demand only ====
+// Nothing loads until #btn-fetch-history is clicked: not on board open, tab open, site change or
+// Get Data. No usage ping (spec D-25 default). No timer.
+// One shift = the Sync tab's full report window (sched.full) of that occurrence, fetched with
+// fetchPeriod (only the reports in SB_HIST_REPORTS) and summarized with processData, so a
+// shift's numbers are the Sync tab's INBOUND | NTP and DA | NTP Total columns for that shift.
+// (15.68.12) DA | NTP week to date (only shifts with DA data; never an average of per-shift ratios):
+//   Volume  = sum(loadedUnits)    (the DA Sync Metrics total: TO Fluid Load jobs + TO Dock cases + loaded totes)
+//   Hours   = sum(DA total hours)    (PPR DA Bldg to Bldg Transfer hours)
+//   CPLH    = sum(Volume) / sum(Hours)
+//   Rate    = sum(Transfer Out Pick jobs) / sum(Transfer Out Pick direct hours)    (the basis of Pick Rate JPH)
+//   Density = sum(EACH units) / sum(CASE units) from the same report the shift density uses (TO Fluid Load, else obDock)
+// (15.68.13) SITE: a second fetchPeriod per shift over the Sync tab Site CPLH window (sbSiteCplhSched, 15 min before
+// P1 to 12 hours later; not the same window as the full shift, so no report is shared), summarized with
+// sbSiteThroughput, the Sync tab Site CPLH panel calculation. Week to date: Volume and Hours = sums; CPLH = sum / sum.
+// Shift times: the computer's local time (D-7). Schedules: sbSchedForOccurrence (Settings override
+// -> SITE_SHIFT_OVERRIDES by the night's start weekday -> SITE_SCHEDULES -> loadConfig()).
+// A shift belongs to the date it starts. Week = Sun..Sat holding the latest shift that has started,
+// so Saturday Nights stays in its own week until Sunday Days starts.
+// Week to date (only shifts with data; never an average of per-shift ratios):
+//   Volume  = sum(totalStow)    (Case Transfer In cases + Pallet Transfer In cases)
+//   Hours   = sum(IB total hours)    (PPR IB actual hours; direct hours when the PPR has none)
+//   CPLH    = sum(Volume) / sum(Hours)
+//   Rate    = sum(Case Transfer In jobs) / sum(Case Transfer In paid hours)    (the basis of its JPH)
+//   Density = sum(Case Transfer In EACH units) / sum(Case Transfer In CASE units)
+// Cache: localStorage sb_hist_v1_<SITE>_<YYYY-MM-DD>_<D|N> (shift start date). Written only for a
+// completed shift with data and no failed report; used only while its stored window matches. Each
+// load removes sb_hist_v1_ entries dated before this week's Sunday; no other key is touched.
+const SB_HIST_PREFIX='sb_hist_v1_';
+const SB_HIST_REPORTS=['ppr','stow','palletStow','pick','obDock','toFluidLoad','toDock','palletizeTote'];   // (15.68.12) + the DA | NTP reports
+const SB_HIST_SITE_REPORTS=['ppr','stow','palletStow','toFluidLoad','toDock','obDock','palletizeTote','obNtp'];   // (15.68.13) what sbSiteThroughput reads
+const SB_HIST_CONCURRENCY=2;   // shifts in flight at once; x(8 shift + 8 Site CPLH window) reports = at most 32 FCLM requests
+let sbHistGen=0,sbHistBusy=false;
+// (15.68.13) 'current' (Sunday to now, the default) or 'prior' (the full previous Sun..Sat week). Memory only.
+let sbHistWeek='current';
+function sbHistKey(site,iso,type){return SB_HIST_PREFIX+String(site||'').toUpperCase()+'_'+iso+'_'+(type==='Nights'?'N':'D');}
+// One occurrence of type starting on calendar day day, with its effective schedule, or null.
+function sbHistOcc(site,type,day,fb){const sc=sbSchedForOccurrence(site,type,day,fb);return(sc&&sc.full)?sbShiftOccurrence(sc,type,day):null;}
+// Sunday (local noon) of the operational week at now.
+function sbHistWeekStart(site,now,fb){
+    const t=now.getTime();let best=null;
+    for(let k=0;k<=1;k++){
+        const day=new Date(now);day.setHours(12,0,0,0);day.setDate(day.getDate()-k);
+        ['Days','Nights'].forEach(ty=>{const o=sbHistOcc(site,ty,day,fb);if(o&&o.start.getTime()<=t&&(!best||o.start.getTime()>best.start.getTime()))best=o;});
+    }
+    const d=new Date(best?best.start:now);d.setHours(12,0,0,0);d.setDate(d.getDate()-d.getDay());
+    return d;
+}
+// The 14 shifts of that week (Sun Days, Sun Nights, ... Sat Nights) with their state at now:
+// 'future' (not started), 'live' (in progress) or 'done' (report window ended).
+// (15.68.13) weekOffset -1 = the previous operational week (all 14 shifts done).
+function sbHistShifts(site,now,fb,weekOffset){
+    const t=now.getTime(),wk=sbHistWeekStart(site,now,fb),out=[];
+    if(weekOffset)wk.setDate(wk.getDate()+7*weekOffset);
+    for(let i=0;i<7;i++){
+        const day=new Date(wk);day.setDate(wk.getDate()+i);day.setHours(12,0,0,0);
+        ['Days','Nights'].forEach(type=>{
+            const o=sbHistOcc(site,type,day,fb);if(!o)return;
+            const state=t<o.start.getTime()?'future':(t<o.end.getTime()?'live':'done');
+            out.push({site:site,iso:isoDate(day),dow:day.getDay(),type:type,start:o.start,end:o.end,sched:o.sched,state:state});
+        });
+    }
+    return out;
+}
+// One fetchPeriod result -> the 5 History metrics (processData, the Sync tab's IB math) plus the
+// sums the week-to-date math needs. signal=false means FCLM returned nothing for the shift.
+function sbHistSummarize(res){
+    const r=res||{},ib=processData({full:r}).ib.full||{};
+    const stow=r.stow||{},ppr=r.ppr||{},pStow=r.palletStow||{};
+    const signal=(stow.totalUnits||0)>0||(stow.directHours||0)>0||(pStow.totalUnits||0)>0||(pStow.directHours||0)>0||
+        (ppr.ibActualHrs||0)>0||(ppr.obActualHrs||0)>0||(ppr.daTransferHrs||0)>0||(ppr.totHrs||0)>0;
+    return{signal:signal,vol:ib.totalStow||0,rate:ib.rate||0,cplh:ib.cplh||0,density:ib.density||0,hrs:ib.totalHours||0,
+        stowJobs:stow.totalUnits||0,stowHrs:stow.directHours||0,each:stow.eachUnits||0,cases:stow.caseUnits||0,da:sbHistSummarizeDa(r)};
+}
+// (15.68.12) The DA | NTP Total column of the Sync tab for one shift (processData ob.full), plus the WTD sums.
+function sbHistSummarizeDa(r){
+    const ob=processData({full:r}).ob.full||{};
+    const ppr=r.ppr||{},pick=r.pick||{},tf=r.toFluidLoad||{},td=r.toDock||{},od=r.obDock||{};
+    const useTf=(tf.caseUnits||0)>0;
+    const signal=(ob.loadedUnits||0)>0||(ppr.daTransferHrs||0)>0||(pick.totalUnits||0)>0||(pick.directHours||0)>0||(tf.jobs||0)>0||(td.caseUnits||0)>0;
+    return{signal:signal,vol:ob.loadedUnits||0,rate:ob.pickRate||0,cplh:ob.cplh||0,density:ob.density||0,hrs:ob.totalHours||0,
+        pickJobs:pick.totalUnits||0,pickHrs:pick.directHours||0,each:useTf?(tf.eachUnits||0):(od.eachUnits||0),cases:useTf?(tf.caseUnits||0):(od.caseUnits||0)};
+}
+// (15.68.12) DA week to date from summed volume, jobs, units and hours. n = shifts with DA data.
+function sbHistDaTotals(rows){
+    const t={n:0,vol:0,hrs:0,pickJobs:0,pickHrs:0,each:0,cases:0};
+    (rows||[]).forEach(r=>{if(!r||!r.signal)return;t.n++;['vol','hrs','pickJobs','pickHrs','each','cases'].forEach(k=>{t[k]+=(+r[k]||0);});});
+    t.cplh=t.hrs>0?t.vol/t.hrs:0;t.rate=t.pickHrs>0?t.pickJobs/t.pickHrs:0;t.density=t.cases>0?t.each/t.cases:0;
+    return t;
+}
+// (15.68.13) SITE for one shift: the Sync tab Site CPLH panel values for that shift.
+function sbHistSummarizeSite(d){const t=sbSiteThroughput(d||{});return{signal:t.vol>0||t.hrs>0,vol:t.vol,hrs:t.hrs,cplh:t.cplh};}
+// (15.68.13) SITE week to date: summed volume / summed hours. n = shifts with Site data.
+function sbHistSiteTotals(rows){
+    const t={n:0,vol:0,hrs:0};
+    (rows||[]).forEach(r=>{if(!r||!r.signal)return;t.n++;t.vol+=(+r.vol||0);t.hrs+=(+r.hrs||0);});
+    t.cplh=t.hrs>0?t.vol/t.hrs:0;
+    return t;
+}
+// A History shift summary with IB, DA or Site data.
+function sbHistAny(x){return!!(x&&(x.signal||(x.da&&x.da.signal)||(x.site&&x.site.signal)));}
+// Week to date from summed volume and hours (see the formulas above). n = shifts with data.
+function sbHistTotals(rows){
+    const t={n:0,vol:0,hrs:0,stowJobs:0,stowHrs:0,each:0,cases:0};
+    (rows||[]).forEach(r=>{if(!r||!r.signal)return;t.n++;['vol','hrs','stowJobs','stowHrs','each','cases'].forEach(k=>{t[k]+=(+r[k]||0);});});
+    t.cplh=t.hrs>0?t.vol/t.hrs:0;t.rate=t.stowHrs>0?t.stowJobs/t.stowHrs:0;t.density=t.cases>0?t.each/t.cases:0;
+    return t;
+}
+// Removes sb_hist_v1_ entries dated before weekIso (YYYY-MM-DD, this week's Sunday). Returns count.
+function sbHistPrune(weekIso){
+    let n=0;
+    try{
+        const keys=[];
+        for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k&&k.indexOf(SB_HIST_PREFIX)===0)keys.push(k);}
+        keys.forEach(k=>{const m=/_(\d{4}-\d{2}-\d{2})_[DN]$/.exec(k);if(m&&m[1]<weekIso){localStorage.removeItem(k);n++;}});
+    }catch(e){}
+    return n;
+}
+function sbHistCacheGet(s){
+    const key=sbHistKey(s.site,s.iso,s.type);
+    try{
+        const raw=localStorage.getItem(key);if(!raw)return null;
+        const e=JSON.parse(raw);
+        if(e&&e.v===3&&e.start===s.start.getTime()&&e.end===s.end.getTime()&&e.sum&&e.sum.da&&e.sum.site&&sbHistAny(e.sum))return e.sum;   // (15.68.13) v3 = with DA and Site
+    }catch(err){try{localStorage.removeItem(key);}catch(e2){}}
+    return null;
+}
+function sbHistCachePut(s,sum){try{localStorage.setItem(sbHistKey(s.site,s.iso,s.type),JSON.stringify({v:3,start:s.start.getTime(),end:s.end.getTime(),at:Date.now(),sum:sum}));}catch(e){}}
+// Runs worker(item) over items with at most limit running at once.
+async function sbHistPool(items,limit,worker){
+    let i=0;
+    const run=async()=>{while(i<items.length){const it=items[i++];await worker(it);}};
+    await Promise.all(Array.from({length:Math.max(1,Math.min(limit,items.length))},run));
+}
+function sbHistPrompt(){
+    const el=document.getElementById('hist-content');
+    if(el&&el.innerHTML.trim()==='')el.innerHTML='<div style="padding:20px;font-size:14px;color:#666;">Click <strong>\u25B6 Fetch History</strong> to load '+(sbHistWeek==='prior'?'last week\u2019s shifts (Sunday to Saturday, Days and Nights)':'this week\u2019s shifts (Sunday to now, Days and Nights)')+'. It pulls up to 14 shifts, so it loads only when you ask.</div>';
+}
+// (15.68.13) Current Week / Prior Week toggle. Loads nothing: drops any in-flight load (it must not
+// render), clears the tab and waits for Fetch History. Touches no storage.
+function sbHistSetWeek(w){
+    w=w==='prior'?'prior':'current';
+    [['current','btn-hist-week-current'],['prior','btn-hist-week-prior']].forEach(([k,id])=>{const b=document.getElementById(id);if(b)b.classList.toggle('active',k===w);});
+    if(w===sbHistWeek)return;
+    sbHistWeek=w;sbHistReset();
+}
+// Site change: drop any in-flight History load (it must not render) and clear the tab.
+function sbHistReset(){
+    sbHistGen++;sbHistBusy=false;
+    const el=document.getElementById('hist-content');if(el)el.innerHTML='';
+    setEl('hist-status','');setEl('hist-title',sbHistWeek==='prior'?'Prior Week History':'Week-to-Date History');
+    const btn=document.getElementById('btn-fetch-history');
+    if(btn){btn.disabled=false;btn.textContent='\u25B6 Fetch History';btn.classList.remove('btn-fetching');}
+    if(document.getElementById('tab-history')?.classList.contains('active'))sbHistPrompt();
+}
+function sbHistRender(site,shifts,sums){
+    const el=document.getElementById('hist-content');if(!el)return;
+    const D='\u2014',DOW=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+    const md=s=>{const p=s.iso.split('-');return(+p[1])+'/'+(+p[2]);};
+    // (15.68.12) get(s) = the summary a section reads for shift s (IB: the summary; DA: its .da plus failed).
+    const ibGet=s=>sums.get(s),daGet=s=>{const r=sums.get(s);return r?Object.assign({},r.da||{},{failed:r.failed}):r;};
+    const siteGet=s=>{const r=sums.get(s);return r?Object.assign({},r.site||{},{failed:r.failed}):r;};   // (15.68.13)
+    const RATIO={rate:1,cplh:1,density:1};
+    const IB_ROWS=[
+        ['Total Volume','vol',0,'Sync Metrics total for the shift: Case Transfer In cases + Pallet Transfer In cases (the Sync tab INBOUND | NTP Total). Week to Date = sum of the shifts.'],
+        ['Total Rate (Stow Rate)','rate',1,'Stow Rate: Case Transfer In JPH for the shift (as on the Sync tab). Week to Date = total Case Transfer In jobs / total Case Transfer In paid hours.'],
+        ['Total CPLH','cplh',2,'Total Volume / Total Hours. Week to Date = summed volume / summed hours.'],
+        ['Total Density','density',2,'Case Transfer In EACH units / CASE units. Week to Date = summed each units / summed case units.'],
+        ['Total Hours','hrs',2,'INBOUND total hours (PPR IB actual hours; direct hours when the PPR has none), as on the Sync tab. Week to Date = sum of the shifts.']];
+    const DA_ROWS=[
+        ['Total Volume','vol',0,'DA Sync Metrics total for the shift: loaded cases (TO Fluid Load jobs + TO Dock pallet cases + loaded totes), the Sync tab DA | NTP Total. Week to Date = sum of the shifts.'],
+        ['Total Rate (Pick Rate)','rate',1,'Pick Rate: Transfer Out Pick JPH for the shift (as on the Sync tab). Week to Date = total pick jobs / total pick direct hours.'],
+        ['Total CPLH','cplh',2,'Total Volume / Total Hours. Week to Date = summed volume / summed hours.'],
+        ['Total Density','density',2,'Loaded EACH units / CASE units (TO Fluid Load). Week to Date = summed each units / summed case units.'],
+        ['Total Hours','hrs',2,'DA total hours (PPR DA Bldg to Bldg Transfer hours), as on the Sync tab. Week to Date = sum of the shifts.']];
+    const SITE_ROWS=[
+        ['Site Volume','vol',0,'THROUGHPUT VOL of the Sync tab Site CPLH panel for the shift (12-hour Site CPLH window: dock fluid + stow + pallet cases + loaded totes + OB NTP). Week to Date = sum of the shifts.'],
+        ['Site Hours','hrs',2,'THROUGHPUT HRS of the Sync tab Site CPLH panel for the shift (PPR Total Throughput hours, same window). Week to Date = sum of the shifts.'],
+        ['Site CPLH','cplh',2,'SITE CPLH = THROUGHPUT VOL / THROUGHPUT HRS, as on the Sync tab. Week to Date = summed volume / summed hours.']];
+    const val=(r,k,d)=>(RATIO[k]&&!(r[k]>0))?null:fmt(r[k],d);
+    const cell=(get,s,k,d)=>{
+        const lc=s.state==='live'?' sb-hist-live-col':'';
+        if(s.state==='future')return'<td class="sb-hist-na" title="Not started">'+D+'</td>';
+        const r=get(s);
+        if(!r||!r.signal){
+            const why=(r&&r.failed)?'A report failed to load. Fetch History again.':(s.state==='live'?'In progress, no data yet':'No data');
+            return'<td class="sb-hist-na'+lc+'" title="'+why+'">'+D+'</td>';
+        }
+        const v=val(r,k,d);
+        if(v===null)return'<td class="sb-hist-na'+lc+'" title="No data">'+D+'</td>';
+        return'<td'+(lc?' class="'+lc.trim()+'"':'')+(r.failed?' title="A report failed to load; this value may be low. Fetch History again."':(s.state==='live'?' title="In progress"':''))+'>'+v+'</td>';
+    };
+    const head='<tr><th>Metric</th>'+shifts.map(s=>{
+        const tag=s.state==='live'?'<br><span class="sb-hist-live">in progress</span>':(s.state==='future'?'<br><span class="sb-hist-ns">not started</span>':'');
+        return'<th'+(s.state==='live'?' class="sb-hist-live-col"':'')+' title="'+sbEsc(sbEosShiftLabel({type:s.type,startDate:s.start,endDate:s.end}))+' (local time)">'+DOW[s.dow]+' '+md(s)+'<br>'+s.type+tag+'</th>';
+    }).join('')+'<th class="sb-hist-wtd" title="Sum of the shifts with data. Rate, CPLH and Density are computed from the summed volume, jobs, units and hours, never by averaging the shift values.">Week to Date</th></tr>';
+    const body=(rows,get,tot)=>rows.map(([label,k,d,tip])=>{
+        const w=tot.n>0?val(tot,k,d):null;
+        return'<tr><td class="bold" title="'+tip+'">'+label+'</td>'+shifts.map(s=>cell(get,s,k,d)).join('')+
+            '<td class="sb-hist-wtd'+(w===null?' sb-hist-na':'')+'">'+(w===null?D:w)+'</td></tr>';
+    }).join('');
+    const span=shifts.length?md(shifts[0])+' \u2013 '+md(shifts[shifts.length-1]):'';
+    el.innerHTML='<section class="metrics-section ib-section"><div class="section-header"><h2>INBOUND | NTP</h2>'+
+        '<span class="sb-hist-note">Week of '+span+' \u00b7 shift times in your computer\u2019s local time</span></div>'+
+        '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+body(IB_ROWS,ibGet,sbHistTotals(shifts.map(ibGet)))+'</tbody></table></div></section>'+
+        '<section class="metrics-section ob-section"><div class="section-header"><h2'+sbGlossTip('DA')+'>DA | NTP</h2></div>'+
+        '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+body(DA_ROWS,daGet,sbHistDaTotals(shifts.map(daGet)))+'</tbody></table></div></section>'+
+        '<section class="metrics-section sb-hist-site"><div class="section-header"><h2>SITE</h2></div>'+
+        '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+body(SITE_ROWS,siteGet,sbHistSiteTotals(shifts.map(siteGet)))+'</tbody></table></div></section>';
+}
+// The History fetch button. Completed shifts come from the cache when present; the rest are fetched
+// SB_HIST_CONCURRENCY at a time. A load for a site that is no longer selected never renders.
+async function sbHistLoad(){
+    if(sbHistBusy)return;
+    const siteNow=()=>(document.getElementById('site-select')?.value)||loadConfig().site;
+    const site=siteNow(),week=sbHistWeek,prior=week==='prior',gen=++sbHistGen;sbHistBusy=true;
+    const live=()=>gen===sbHistGen&&siteNow()===site&&sbHistWeek===week;   // (15.68.13) + week
+    const btn=document.getElementById('btn-fetch-history');
+    if(btn){btn.disabled=true;btn.textContent='\u23F3 Loading...';btn.classList.add('btn-fetching');}
+    try{
+        setEl('hist-title',site+' History \u2014 '+(prior?'Prior Week':'Week to Date'));
+        const shifts=sbHistShifts(site,new Date(),loadConfig(),prior?-1:0);
+        // (15.68.13) Prior week: no cache read, write or prune (spec 9.3); it is refetched each time.
+        if(shifts.length&&!prior)sbHistPrune(shifts[0].iso);
+        const started=shifts.filter(s=>s.state!=='future');
+        const sums=new Map();let done=0,fromCache=0,failed=0;
+        const tick=()=>{if(live())setEl('hist-status','Loading '+done+'/'+started.length);};
+        started.forEach(s=>{if(prior||s.state!=='done')return;const c=sbHistCacheGet(s);if(c){sums.set(s,c);done++;fromCache++;}});
+        tick();
+        const todo=started.filter(s=>!sums.has(s));
+        await sbHistPool(todo,SB_HIST_CONCURRENCY,async s=>{
+            if(!live())return;
+            const fail=[];let res={};
+            let siteRes={};   // (15.68.13) Site CPLH window, fetched alongside the shift reports
+            try{[res,siteRes]=await Promise.all([fetchPeriod(site,s.start,s.sched.full,{only:SB_HIST_REPORTS,fail:fail}),fetchPeriod(site,s.start,sbSiteCplhSched(s.sched),{only:SB_HIST_SITE_REPORTS,fail:fail})]);}catch(e){fail.push('all');}
+            const sum=sbHistSummarize(res);sum.site=sbHistSummarizeSite(siteRes);sum.failed=fail.length>0;
+            if(sum.failed)failed++;
+            if(!prior&&s.state==='done'&&sbHistAny(sum)&&!sum.failed)sbHistCachePut(s,sum);
+            sums.set(s,sum);done++;tick();
+        });
+        if(!live())return;
+        sbHistRender(site,shifts,sums);
+        const anyData=[...sums.values()].some(sbHistAny);
+        setEl('hist-status',(todo.length&&!anyData)?'No data returned (FCLM session may have expired). Log in to FCLM, then click Fetch History again.':
+            '\u2713 Loaded '+new Date().toLocaleTimeString()+(fromCache?' \u00b7 '+fromCache+' from cache':'')+(failed?' \u00b7 '+failed+' shift(s) had a failed report':''));
+    }catch(e){console.warn('[SB-HIST] load failed',e);if(live())setEl('hist-status','History load failed: '+((e&&e.message)||e));}
+    finally{
+        if(gen===sbHistGen){sbHistBusy=false;if(btn&&btn.isConnected){btn.disabled=false;btn.textContent='\u25B6 Fetch History';btn.classList.remove('btn-fetching');}}
+    }
+}
+
 async function fetchAllData(config){
     const site=config.site,sched=config.shiftType==='Nights'?config.nights:config.days,{startDate}=getShiftDates(config);
-    setStatus('Fetching all periods...');
+    setStatus('Fetching all periods...');const sbAllTick=sbProgressTick(8,(n,t)=>{const el=document.getElementById('last-update');if(el&&/^Fetching all periods/.test(el.textContent))el.textContent='Fetching all periods... '+n+'/'+t;});   // (15.68.8) V4
     // Build TOT time window: 30 min before SOS to 15 min after EOS
     const totSched=sbTotSched(sched.full);   // (15.61.0) shared with the EOS Wash TOT row
     // Build Site CPLH time window: 15 min before SOS to 15 min before next shift SOS
     // Days: P1 start - 15 min to next night P1 start - 15 min (approx 06:00-18:00)
     // Nights: P1 start - 15 min to next day P1 start - 15 min (approx 18:00-06:00)
-    const p1Start=sched.p1.sh*60+sched.p1.sm;
-    const cplhSh=Math.floor((p1Start-15)/60);const cplhSm=(p1Start-15)%60;
-    const cplhEh=(cplhSh+12)%24;const cplhEm=cplhSm;
-    const cplhSched={sh:cplhSh<0?cplhSh+24:cplhSh,sm:cplhSm<0?cplhSm+60:cplhSm,eh:cplhEh,em:cplhEm};
+    const cplhSched=sbSiteCplhSched(sched);   // (15.68.13) shared with the History tab SITE section
     // Fetch all periods in parallel for speed
     const [full,p1,p2,p3,fastStart,data24,totPpr,cplhData]=await Promise.all([
         fetchPeriod(site,startDate,sched.full),
@@ -1258,7 +1587,7 @@ async function fetchAllData(config){
         fetch24hrData(site),
         fetchTOTPpr(site,startDate,totSched,config.shiftType),
         fetchPeriod(site,startDate,cplhSched)
-    ]);
+    ].map(sbAllTick));
     setStatus('\u2713 Updated '+new Date().toLocaleTimeString());
     return{full,p1,p2,p3,fastStart,data24,totPpr,cplhData};
 }
@@ -1272,6 +1601,38 @@ function sbTotSched(full){
     if(t.em>=60){t.eh++;t.em-=60;}
     if(t.eh>=24)t.eh-=24;
     return t;
+}
+// (15.68.13) Site CPLH from one Site CPLH window fetch d (fetchPeriod over sbSiteCplhSched): THROUGHPUT VOL /
+// THROUGHPUT HRS. Moved unchanged from the Get Data render; the Sync tab panel and the History SITE section both use it.
+function sbSiteThroughput(d){
+    const cplhPpr=d?.ppr||{};
+    const stowJobs=d?.stow?.totalUnits||0;
+    const palletCases24=d?.palletStow?.palletCases||0;
+    // OB loaded piece: TO Fluid Load jobs + Transfer Out Dock pallet cases (split reports).
+    // Fall back to the legacy single obDock report if neither new report returned anything.
+    const cplhToFluid=d?.toFluidLoad||{};
+    const cplhToDock=d?.toDock||{};
+    const obDockFluid=((cplhToFluid.jobs||0)+(cplhToDock.caseUnits||0))||(d?.obDock?.fluidLoadJobs||0);
+    const tHrs=cplhPpr.throughputHrs||0;
+    // Sort sites: loaded totes = Fluid Load - Tote units + Palletize - Tote jobs. Loaded freight
+    // -> part of the Site CPLH loaded-volume numerator. 0 on non-sort sites. Hours (denominator)
+    // already include their hours via the PPR throughput window, so only the volume is added.
+    const cplhLoadedTotes=(cplhToFluid.fluidToteUnits||0)+(d?.palletizeTote?.jobs||0);
+    // OB NTP (Pack & Ship) combined jobs also feed the Site CPLH volume numerator. 0 on sites
+    // without the process. Small number, minor impact.
+    const cplhObNtp=(d?.obNtp?.combined||0);
+    const siteThroughputVol=obDockFluid+stowJobs+palletCases24+cplhLoadedTotes+cplhObNtp;
+    const siteCplh=tHrs>0?siteThroughputVol/tHrs:0;
+    return{vol:siteThroughputVol,hrs:tHrs,cplh:siteCplh};
+}
+// (15.68.13) Site CPLH window for a shift schedule: 15 min before P1 start, 12 hours long (moved
+// unchanged from fetchAllData). Used by the Sync tab Site CPLH panel and the History SITE section.
+function sbSiteCplhSched(sched){
+    const p1Start=sched.p1.sh*60+sched.p1.sm;
+    const cplhSh=Math.floor((p1Start-15)/60);const cplhSm=(p1Start-15)%60;
+    const cplhEh=(cplhSh+12)%24;const cplhEm=cplhSm;
+    const cplhSched={sh:cplhSh<0?cplhSh+24:cplhSh,sm:cplhSm<0?cplhSm+60:cplhSm,eh:cplhEh,em:cplhEm};
+    return cplhSched;
 }
 // The TOT PPR URL for a shift that starts at startDate (unchanged date logic from fetchTOTPpr).
 function buildTOTPprUrl(site,startDate,sched){
@@ -1557,6 +1918,328 @@ function sbIcqaWeekDaySlices(weekSun,now,nightEnd){
         out.push({day:day,sh:0,sm:0,eh:isToday?now.getHours():23,em:isToday?now.getMinutes():59});
     }
     return out;
+}
+// ── PERFECTMILE DIOT COLLECTOR (same-origin DOM scrape, 15.67.0) ──────────────────────────────
+// Runs ONLY on perfectmile.a2z.com (see the RUN-CONTEXT BRANCH at the top of the IIFE), and only
+// on the "SDC Quality" dashboard. PerfectMile's data API is SigV4-signed with short-lived STS creds
+// handed out by the page, so instead of replaying it we read the rendered card, like the Oculus /
+// SandOP collectors. Steps: select the "DIOT" tab (once per page load), take the FIRST card in that
+// tab (top-left), read title / value / status ("Missed", "Good Job"...). The target only appears in
+// a hover tooltip ("Target: 15,000 Δ 4,679"), so if it isn't in the card's text or attributes we
+// fire hover events on the status badge and read the tooltip. Stored only while the DIOT tab is the
+// active tab, so a user browsing other tabs never overwrites DIOT with another metric.
+// GM storage sb_diot_v2 (15.68.3; sb_diot_v1 held wrong Piles values) = JSON {value,valueText,target,delta,status,title,periodicity,startDate,
+// endDate,ts,url}. The board's "open PerfectMile" link passes periodicity=WEEKLY + the current
+// week's Sun..Sat dates. Self-contained (TDZ: no dbg()/SB_DEBUG/board globals). NEVER throws.
+// Logs under [SB-DIOT-Collector] (set localStorage syncboard_debug=1 on perfectmile for detail).
+function sbRunPerfectMileDiotCollector(){
+    const dbgOn=(()=>{try{return localStorage.getItem('syncboard_debug')==='1';}catch(e){return false;}})();
+    const log=(...a)=>{if(dbgOn)console.log('[SB-DIOT-Collector]',...a);};
+    try{
+        // (15.68.4) Runs in every frame: PerfectMile may render the dashboard in a same-host iframe.
+        // The top frame shows every stage on the status tag; a sub-frame shows the tag only after it
+        // finds the DIOT tab (so unrelated iframes stay silent).
+        const isTop=(()=>{try{return window.top===window.self;}catch(e){return false;}})();
+        const BADGE_ID='sb-diot-badge';
+        let seenTab=false, lastTag='';
+        // Always-visible status tag (bottom-right) naming the stage the collector reached.
+        const tag=(text,bg)=>{
+            try{
+                if(!isTop&&!seenTab)return;
+                if(text+bg===lastTag&&document.getElementById(BADGE_ID))return;
+                lastTag=text+bg;
+                let b=document.getElementById(BADGE_ID);
+                if(!b){b=document.createElement('div');b.id=BADGE_ID;b.style.cssText='position:fixed;right:12px;bottom:12px;z-index:2147483647;font:600 12px/1.3 Arial,sans-serif;color:#fff;padding:6px 10px;border-radius:4px;box-shadow:0 2px 8px rgba(0,0,0,.3);pointer-events:none;max-width:420px;';(document.body||document.documentElement).appendChild(b);}
+                b.style.background=bg;
+                b.textContent=text;
+            }catch(_){}
+        };
+        const GREY='#757575', AMBER='#ef6c00', GREEN='#2e7d32', RED='#c62828';
+        if(typeof GM_setValue!=='function'){console.warn('[SB-DIOT-Collector] GM storage unavailable');tag('Sync Board: GM storage unavailable \u2014 reinstall the script in Tampermonkey',RED);return;}
+        tag('Sync Board: script running \u2014 waiting for the SDC Quality dashboard',GREY);
+        const TAB_LABEL='DIOT';
+        const KEY='sb_diot_v2';
+        const norm=(s)=>String(s==null?'':s).replace(/[\s\u00a0]+/g,' ').trim();
+        const num=(s)=>{const v=parseFloat(String(s==null?'':s).replace(/[^0-9.\-]/g,''));return isFinite(v)?v:null;};
+        const STATUS_RE=/\b(Missed|Good Job|Met|Exceeded|On Track|At Risk|Not Met)\b/i;
+        const VALUE_RE=/^-?[\d,]+(\.\d+)?\s*(%|[A-Za-z]+(\s[A-Za-z]+)?)?$/;
+        const TARGET_RE=/Target:?\s*(-?[\d,]+(?:\.\d+)?)(?:\s*(?:\u0394|Delta)\s*(-?[\d,]+(?:\.\d+)?))?/i;
+        // (15.68.4) Dashboard match: the URL (decoded, '+'/%20 as spaces), the page title, or the SDC
+        // Quality tab strip itself (DIOT plus at least two of its sibling tabs). PerfectMile's SPA can
+        // rewrite or drop the URL parameters after sign-in or navigation, so the URL alone is not enough.
+        const TAB_SIGNATURE=['IRDR','NET RETAIL','LOAD QUALITY','GIA','NET WHD DPMO','COUNT PROCESS','COACHING','BIN HEALTH'];
+        const onDashboard=(tabs)=>{
+            let h='';try{h=decodeURIComponent(window.location.href.replace(/\+/g,' '));}catch(e){h=String(window.location.href).replace(/\+|%20/g,' ');}
+            if(/SDC\s*Quality/i.test(h))return true;
+            try{if(/SDC\s*Quality/i.test(document.title||''))return true;}catch(e){}
+            const labels=new Set(tabs.map(el=>norm(el.textContent).toUpperCase()));
+            return labels.has(TAB_LABEL)&&TAB_SIGNATURE.filter(x=>labels.has(x)).length>=2;
+        };
+        // (15.68.4) URL parameters from the query string, plus any carried in a hash route ("#/x?a=b").
+        const params=()=>{
+            try{
+                const p=new URLSearchParams(window.location.search);
+                const h=String(window.location.hash||''), qi=h.indexOf('?');
+                if(qi>=0)new URLSearchParams(h.slice(qi+1)).forEach((v,k)=>{if(!p.has(k))p.set(k,v);});
+                return p;
+            }catch(e){return null;}
+        };
+        const visible=(el)=>{if(!el||!el.getClientRects().length)return false;const r=el.getBoundingClientRect();return r.width>0&&r.height>0;};
+        // Tab elements: the smallest visible element whose own text is exactly the label.
+        const tabEls=()=>Array.from(document.querySelectorAll('[role="tab"],button,a,li,div,span')).filter(el=>{
+            if(!visible(el))return false;
+            const t=norm(el.textContent);
+            if(!t||t.length>40)return false;
+            return !Array.from(el.children).some(ch=>norm(ch.textContent)===t);   // deepest match only
+        });
+        // (15.68.4) Exact "DIOT" first; else a role="tab" whose text starts with DIOT (icon or count inside).
+        const findTab=(tabs)=>{
+            const list=tabs||tabEls();
+            return list.find(el=>norm(el.textContent).toUpperCase()===TAB_LABEL)
+                ||Array.from(document.querySelectorAll('[role="tab"]')).find(el=>visible(el)&&/^DIOT\b/i.test(norm(el.textContent))&&norm(el.textContent).length<16)
+                ||null;
+        };
+        // (15.68.4) The week on the page's date control ("2026 - W48"), as an input value or element
+        // text. PerfectMile weeks run Sun..Sat; week 1 is the week containing Jan 1 (the board's
+        // sbDiotWeek rule). Self-contained (TDZ). null when the page shows no week.
+        const WEEK_RE=/^(\d{4})\s*-\s*W(\d{1,2})$/i;
+        const pageWeek=()=>{
+            try{
+                let m=null;
+                for(const el of document.querySelectorAll('input')){if(visible(el)){m=WEEK_RE.exec(norm(el.value));if(m)break;}}
+                if(!m){
+                    for(const el of document.querySelectorAll('span,div,button,p,label')){
+                        const raw=el.textContent;
+                        if(!raw||raw.length>40||el.childElementCount>2||!visible(el))continue;
+                        m=WEEK_RE.exec(norm(raw));if(m)break;
+                    }
+                }
+                if(!m)return null;
+                const y=+m[1],wk=+m[2];
+                if(wk<1||wk>53)return null;
+                const jan1=new Date(y,0,1,12,0,0,0);
+                const s=new Date(jan1);s.setDate(jan1.getDate()-jan1.getDay()+(wk-1)*7);
+                const e=new Date(s);e.setDate(s.getDate()+6);
+                const iso=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+                return {year:y,week:wk,startDate:iso(s),endDate:iso(e)};
+            }catch(e){return null;}
+        };
+        // Track which tab the user last clicked, for pages whose tabs don't expose aria-selected.
+        let lastTab=null, clickedOurTab=false;
+        document.addEventListener('click',(e)=>{
+            try{
+                const el=e.target&&e.target.closest?e.target.closest('[role="tab"],button,a,li,div,span'):null;
+                const t=el?norm(el.textContent):'';
+                if(!t||t.length>40)return;
+                // Only count clicks inside the tab strip (the DIOT tab's nearby ancestors).
+                const ours=findTab();
+                let group=ours;
+                for(let i=0;i<3&&group&&group.parentElement;i++)group=group.parentElement;
+                if(group&&group.contains(el))lastTab=t.toUpperCase();
+            }catch(_){}
+        },true);
+        const diotActive=(tab)=>{
+            const sel=tab.closest('[aria-selected]');
+            if(sel)return sel.getAttribute('aria-selected')==='true';
+            const cls=(tab.className&&tab.className.baseVal!==undefined)?tab.className.baseVal:String(tab.className||'');
+            if(/\b(active|selected)\b/i.test(cls))return true;
+            return lastTab?lastTab===TAB_LABEL:clickedOurTab;
+        };
+        // (15.68.3) DIOT card = the card whose title matches DIOT_TITLE_RE. The old "first card in
+        // reading order" rule sorted value elements by top, and the two-line DIOT title puts its
+        // value lower than the Piles value, so Piles was captured. Fallback (no title found): the
+        // left-most card in the first row, ordered by card top, never by value top.
+        const DIOT_TITLE_RE=/Dwelling Inventory Over Threshold|\bDIOT\b/i;
+        const DIOT_LONG_RE=/Dwelling Inventory Over Threshold/i;
+        // Visible "big number" elements (font-size >= 18px) that look like a metric value; deepest only.
+        // (15.68.4) When no value is >= 18px, use the largest value font on the panel (>= 14px).
+        const valueEls=(panel)=>{
+            const cand=[];
+            Array.from(panel.querySelectorAll('span,div,strong,b,p,h1,h2,h3,h4')).forEach(el=>{
+                if(!visible(el))return;
+                const t=norm(el.innerText);
+                if(!t||t.length>30||!/\d/.test(t)||!VALUE_RE.test(t))return;
+                cand.push({el,fs:parseFloat(getComputedStyle(el).fontSize)||0});
+            });
+            let min=18;
+            if(!cand.some(c=>c.fs>=18)){const mx=cand.reduce((a,c)=>Math.max(a,c.fs),0);min=mx>=14?mx-1:Infinity;}
+            const all=cand.filter(c=>c.fs>=min).map(c=>c.el);
+            return all.filter(el=>!all.some(o=>o!==el&&el.contains(o)));
+        };
+        // A value's card: its highest ancestor (up to 10 levels, inside the panel) holding no other value.
+        const cardOf=(valEl,vals,panel)=>{
+            let card=valEl;
+            for(let i=0;i<10&&card!==panel&&card.parentElement;i++){
+                const p=card.parentElement;
+                if(vals.some(v=>v!==valEl&&p.contains(v)))break;
+                card=p;
+            }
+            return card;
+        };
+        // (15.68.4) Panel = the visible tabpanel holding the DIOT title, else the only visible tabpanel,
+        // else the page body; a panel with no values falls back to the body.
+        const findDiotCard=(tab)=>{
+            const panels=Array.from(document.querySelectorAll('[role="tabpanel"]')).filter(visible);
+            let panel=panels.find(p=>DIOT_LONG_RE.test(p.textContent||''))||(panels.length===1?panels[0]:document.body);
+            let vals=valueEls(panel);
+            if(!vals.length&&panel!==document.body){panel=document.body;vals=valueEls(panel);}
+            if(!vals.length)return null;
+            const titles=Array.from(panel.querySelectorAll('*')).filter(el=>{
+                if(!visible(el)||(tab&&(el===tab||el.contains(tab)||tab.contains(el))))return false;
+                const t=norm(el.textContent);
+                if(!t||t.length>80||!DIOT_TITLE_RE.test(t))return false;
+                if(vals.some(v=>el.contains(v)))return false;
+                return !Array.from(el.children).some(ch=>DIOT_TITLE_RE.test(norm(ch.textContent)));
+            });
+            titles.sort((a,b)=>(DIOT_LONG_RE.test(norm(b.textContent))?1:0)-(DIOT_LONG_RE.test(norm(a.textContent))?1:0));
+            for(const titleEl of titles){
+                const tr=titleEl.getBoundingClientRect(), cx=(tr.left+tr.right)/2;
+                // Nearest value below the title in the smallest ancestor that holds a value.
+                const dist=v=>{const r=v.getBoundingClientRect();return Math.abs((r.left+r.right)/2-cx)+Math.abs(r.top-tr.bottom)+(r.top<tr.top?10000:0);};
+                let box=titleEl;
+                for(let i=0;i<10&&box!==panel&&box.parentElement;i++){
+                    box=box.parentElement;
+                    const inside=vals.filter(v=>box.contains(v));
+                    if(!inside.length)continue;
+                    const valEl=inside.slice().sort((a,b)=>dist(a)-dist(b))[0];
+                    return {card:cardOf(valEl,vals,panel),valEl,title:norm(titleEl.textContent),how:'title'};
+                }
+            }
+            const cards=vals.map(v=>{const card=cardOf(v,vals,panel);return {card,valEl:v,r:card.getBoundingClientRect()};});
+            cards.sort((a,b)=>(Math.round(a.r.top/20)-Math.round(b.r.top/20))||(a.r.left-b.r.left));
+            return {card:cards[0].card,valEl:cards[0].valEl,title:'',how:'fallback'};
+        };
+        const parseCard=(card,valEl)=>{
+            const lines=card.innerText.split('\n').map(norm).filter(Boolean);
+            const valueText=norm(valEl.innerText);
+            const title=lines.find(l=>l!==valueText&&!/^[.\u2026\u22ef]+$/.test(l)&&!/^\d+$/.test(l))||'';
+            const sm=STATUS_RE.exec(card.innerText);
+            const out={title,valueText,value:num(valueText),status:sm?sm[1]:'',target:null,delta:null};
+            // Target in the card text, or in a title/aria-label attribute anywhere in the card.
+            let tm=TARGET_RE.exec(card.innerText);
+            if(!tm){
+                const attrs=[card,...card.querySelectorAll('[title],[aria-label],[data-tooltip],[data-original-title]')];
+                for(const el of attrs){
+                    const s=[el.getAttribute('title'),el.getAttribute('aria-label'),el.getAttribute('data-tooltip'),el.getAttribute('data-original-title')].filter(Boolean).join(' ');
+                    tm=TARGET_RE.exec(s);if(tm)break;
+                }
+            }
+            if(tm){out.target=num(tm[1]);out.delta=tm[2]!=null?num(tm[2]):null;}
+            return out;
+        };
+        // (15.68.3) Hover with real coordinates (pointer + mouse over/enter/move, and focus) so tooltip
+        // libraries that check the pointer position open the tooltip.
+        const hover=(el,on)=>{
+            let x=0,y=0;try{const r=el.getBoundingClientRect();x=r.left+r.width/2;y=r.top+r.height/2;}catch(_){}
+            const evs=on?['pointerover','pointerenter','mouseover','mouseenter','pointermove','mousemove']:['pointerout','pointerleave','mouseout','mouseleave'];
+            evs.forEach(ev=>{
+                const P=ev.indexOf('pointer')===0&&window.PointerEvent?PointerEvent:MouseEvent;
+                try{el.dispatchEvent(new P(ev,{bubbles:!/enter|leave/.test(ev),cancelable:true,view:window,clientX:x,clientY:y,pointerType:'mouse'}));}catch(_){}
+            });
+            try{if(on&&typeof el.focus==='function')el.focus({preventScroll:true});else if(!on&&typeof el.blur==='function')el.blur();}catch(_){}
+        };
+        // Hover the status badge, then its parent, then the value, and poll for up to ~2 s each for a
+        // visible tooltip with "Target: N". Only "Target:" text that was not on the page before the
+        // hover counts, so another card's tooltip is never read. null when none appears (the board
+        // then shows the threshold as — with a note; it never guesses).
+        const TIP_SEL='[role="tooltip"],[class*="tooltip" i],[class*="popover" i],[data-popper-placement]';
+        const targetsIn=(s)=>{const out=[];const re=new RegExp(TARGET_RE.source,'gi');let m;while((m=re.exec(s)))out.push(m);return out;};
+        const readTooltipTarget=(card,valEl)=>new Promise(resolve=>{
+            const badge=Array.from(card.querySelectorAll('*')).find(el=>STATUS_RE.test(norm(el.textContent))&&norm(el.textContent).length<20&&!Array.from(el.children).some(ch=>STATUS_RE.test(norm(ch.textContent))));
+            const bp=badge&&badge.parentElement&&badge.parentElement!==card&&card.contains(badge.parentElement)?badge.parentElement:null;
+            const targets=[badge,bp,valEl].filter(Boolean);
+            let i=0;
+            const next=()=>{
+                if(i>=targets.length){resolve(null);return;}
+                const el=targets[i++];
+                const seen=new Set(targetsIn(norm(document.body.innerText)).map(m=>m[0]));
+                hover(el,true);
+                let tries=0;
+                const poll=()=>{
+                    let m=null;
+                    try{
+                        const ids=(el.getAttribute('aria-describedby')||'').split(/\s+/).filter(Boolean);
+                        const tips=ids.map(id=>document.getElementById(id)).filter(Boolean).concat(Array.from(document.querySelectorAll(TIP_SEL))).filter(visible);
+                        for(const t of tips){const f=targetsIn(norm(t.innerText||t.textContent)).filter(x=>!seen.has(x[0]));if(f.length){m=f[0];break;}}
+                        if(!m){const f=targetsIn(norm(document.body.innerText)).filter(x=>!seen.has(x[0]));if(f.length)m=f[0];}
+                    }catch(_){m=null;}
+                    if(m){hover(el,false);log('target from tooltip',m[0]);resolve({target:num(m[1]),delta:m[2]!=null?num(m[2]):null});return;}
+                    if(++tries<14){setTimeout(poll,150);return;}
+                    hover(el,false);next();
+                };
+                setTimeout(poll,150);
+            };
+            next();
+        });
+        let lastSaved='', clicks=0, busy=false, missLogged=false, tipKey='', tipVal=null, tipTries=0;
+        // Store only when something the board shows changed.
+        const save=(rec)=>{
+            const sig=[rec.value,rec.target,rec.status,rec.title,rec.periodicity,rec.startDate].join('|');
+            if(sig===lastSaved)return;
+            lastSaved=sig;
+            GM_setValue(KEY,JSON.stringify(rec));
+            console.log('[SB-DIOT-Collector] stored "'+rec.title+'" = '+rec.valueText+' target='+(rec.target==null?'?':rec.target)+' status='+(rec.status||'?')+' period='+(rec.periodicity||'?')+' '+rec.startDate+(rec.week?' (W'+rec.week+')':''));
+        };
+        const scan=async()=>{
+            if(busy)return;busy=true;
+            try{
+                const tabs=tabEls();
+                const tab=findTab(tabs);
+                if(tab)seenTab=true;
+                if(!onDashboard(tabs)){tag('Sync Board: dashboard not matched \u2014 open the SDC Quality dashboard',AMBER);busy=false;return;}
+                if(!tab){if(!missLogged){missLogged=true;log('DIOT tab not found yet');}tag('Sync Board: DIOT tab not found',AMBER);busy=false;return;}
+                // (15.68.4) Select the DIOT tab, retrying up to 5 scans if the SPA ignored the click
+                // (handlers not attached yet). Never fights a user who picked another tab.
+                if(!diotActive(tab)){
+                    if(lastTab&&lastTab!==TAB_LABEL){tag('Sync Board: DIOT tab not selected \u2014 click the DIOT tab',AMBER);busy=false;return;}
+                    const gaveUp=clicks>=5;
+                    if(!gaveUp){
+                        clicks++;clickedOurTab=true;lastTab=TAB_LABEL;log('selecting DIOT tab (try '+clicks+')');
+                        const btn=tab.closest('[role="tab"],button,a');
+                        ((btn&&norm(btn.textContent).toUpperCase()===norm(tab.textContent).toUpperCase())?btn:tab).click();
+                    }
+                    tag(gaveUp?'Sync Board: DIOT tab did not open \u2014 click the DIOT tab':'Sync Board: opening the DIOT tab\u2026',gaveUp?AMBER:GREY);
+                    busy=false;return;
+                }
+                const found=findDiotCard(tab);
+                if(!found){console.warn('[SB-DIOT-Collector] DIOT tab is open but no metric card value was found.');tag('Sync Board: DIOT card not found',AMBER);busy=false;return;}
+                const data=parseCard(found.card,found.valEl);if(found.title)data.title=found.title;log('card by '+found.how+': '+(data.title||'?')+' = '+data.valueText);
+                if(data.value==null){tag('Sync Board: DIOT card not found (value "'+data.valueText+'" is not a number)',AMBER);busy=false;return;}
+                // (15.68.4) Week: the page's date control wins; else the URL's periodicity/startDate
+                // (also read from timeAggregationConfig, and from a hash route).
+                const p=params(), pw=pageWeek();
+                let periodicity=p?(p.get('periodicity')||''):'', startDate=p?(p.get('startDate')||''):'', endDate=p?(p.get('endDate')||''):'';
+                if(!periodicity&&p){const m=/"value"\s*:\s*"(\w+)"/.exec(p.get('timeAggregationConfig')||'');if(m)periodicity=m[1];}
+                if(pw){periodicity='WEEKLY';startDate=pw.startDate;endDate=pw.endDate;}
+                const rec={value:data.value,valueText:data.valueText,target:data.target,delta:data.delta,status:data.status,title:data.title,
+                    periodicity:periodicity.toUpperCase(),startDate,endDate,week:pw?pw.week:null,year:pw?pw.year:null,weekSrc:pw?'page':(startDate?'url':''),ts:Date.now(),url:window.location.href};
+                const wk=rec.week?' for W'+rec.week:(rec.startDate?' for week of '+rec.startDate:' (week not shown)');
+                // (15.68.4) Store the value first: the tooltip read below takes up to ~6 s and the user
+                // may close the tab. The tooltip is tried at most 3 times per value (no repeated hovering).
+                if(rec.target==null){
+                    const key=rec.title+'|'+rec.valueText;
+                    if(tipKey!==key){tipKey=key;tipVal=null;tipTries=0;}
+                    if(!tipVal&&tipTries<3){
+                        save(rec);
+                        tag('Sync Board: DIOT '+rec.valueText+' stored'+wk+' \u2014 reading threshold\u2026',GREEN);
+                        tipTries++;
+                        tipVal=await readTooltipTarget(found.card,found.valEl);
+                    }
+                    if(tipVal){rec.target=tipVal.target;rec.delta=tipVal.delta;}
+                }
+                if(rec.target!=null&&rec.delta==null)rec.delta=rec.value-rec.target;
+                save(rec);
+                tag('Sync Board: DIOT '+rec.valueText+(rec.target!=null?' / threshold '+rec.target.toLocaleString():' (threshold not found)')+' stored'+wk,GREEN);
+            }catch(e){console.warn('[SB-DIOT-Collector] scan error:',e&&e.message);tag('Sync Board: DIOT error \u2014 '+String(e&&e.message||e).slice(0,120),RED);}
+            busy=false;
+        };
+        setInterval(scan,3000);
+        setTimeout(scan,1500);
+        log('started');
+    }catch(e){
+        console.warn('[SB-DIOT-Collector] init error:',e&&e.message);
+        try{const b=document.getElementById('sb-diot-badge');if(b){b.style.background='#c62828';b.textContent='Sync Board: DIOT error \u2014 '+String(e&&e.message||e).slice(0,120);}}catch(_){}
+    }
 }
 function isoDate(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
 // Walks the ALPS getPlanSelectionData response (array of {Metric:[...]} sections, each
@@ -4362,6 +5045,8 @@ function fetchIcqaGCA(config,isRetry){
                     const banner=document.getElementById('icqa-gca-banner');
                     if(banner)banner.style.background=count>0?'#c62828':'#2e7d32';
                     setEl('icqa-gca-updated','\u2713 Updated '+new Date().toLocaleTimeString());
+                    // Session is good: refresh the per-department bars (Stow -> INBOUND, Pick -> DA).
+                    fetchDeptGca(site,start,now);
                     return;
                 }
                 // Success guard did NOT return. Log the raw response so a contract/shape change is
@@ -4395,6 +5080,149 @@ function fetchIcqaGCA(config,isRetry){
         });
     }catch(e){console.warn('[SB] ICQA GCA fetch error:',e.message);}
 }
+// Per-department GCA bars. Same SearchCoachingInstances call as the ICQA total, but filtered to
+// the STOW reasons (INBOUND | NTP bar) or the PICK reasons (DA | NTP bar). Running it as its own
+// filtered query (instead of splitting the total's list) also counts additionalCoachingInstances,
+// which the API returns as a bare number with no reason attached. Only called after the total
+// succeeded, so a failure here is silent (the ICQA total already owns the login prompt).
+const GCA_DEPTS=[
+    {key:'ib',label:'Stow',reasons:ICQA_GCA_REASONS.filter(r=>r.indexOf('STOW')!==-1)},
+    {key:'ob',label:'Pick',reasons:ICQA_GCA_REASONS.filter(r=>r.indexOf('PICK')!==-1)}
+];
+function fetchDeptGca(site,start,now){
+    GCA_DEPTS.forEach(dept=>{
+        try{
+            const body=JSON.stringify({
+                building:{code:site},
+                creationTimeRange:{startTime:start.toISOString(),endTime:now.toISOString()},
+                statuses:'["PENDING"]',
+                filters:[
+                    {_filterType:'attribute',attribute:'COACHING_REASON',values:dept.reasons,negate:false},
+                    {_filterType:'coacheePresence'}
+                ]
+            });
+            GM_xmlhttpRequest({
+                method:'POST',
+                url:'https://guided-coaching.corp.amazon.com/api/coaching/SearchCoachingInstances',
+                headers:{'Content-Type':'application/json;charset=utf-8','Accept':'application/json'},
+                data:body,
+                onload:function(resp){
+                    let data=null;
+                    try{data=JSON.parse(resp.responseText);}catch(e){data=null;}
+                    if(data&&(data.coachingInstances!==undefined||data.additionalCoachingInstances!==undefined)){
+                        const count=(data.coachingInstances?.length||0)+(data.additionalCoachingInstances||0);
+                        dbg('[SB-GCA] '+dept.label+' count='+count);
+                        renderDeptGca(dept.key,count);
+                    }else{
+                        console.warn('[SB-GCA] '+dept.label+' unexpected response \u2014 status='+(resp.status||0)+' bodyStart='+String(resp.responseText||'').slice(0,200));
+                    }
+                },
+                onerror:function(){dbg('[SB-GCA] '+dept.label+' fetch failed');},
+                ontimeout:function(){dbg('[SB-GCA] '+dept.label+' timed out');}
+            });
+        }catch(e){console.warn('[SB-GCA] '+dept.label+' fetch error:',e.message);}
+    });
+}
+// count=null -> grey "not loaded" state; 0 -> green; >0 -> red.
+function renderDeptGca(key,count){
+    const banner=document.getElementById(key+'-gca-banner');
+    if(count==null){
+        setEl(key+'-gca-value','\u2014');
+        if(banner)banner.style.background='#757575';
+        return;
+    }
+    setEl(key+'-gca-value',String(count));
+    if(banner)banner.style.background=count>0?'#c62828':'#2e7d32';
+}
+// === ICQA: DIOT (Weekly), PerfectMile SDC Quality ===
+// Written to GM storage sb_diot_v2 (15.68.3; was sb_diot_v1) by sbRunPerfectMileDiotCollector when the user has the
+// PerfectMile SDC Quality dashboard open in this browser (GM storage is per browser profile).
+// PerfectMile weeks run Sunday..Saturday; week 1 is the week that contains Jan 1 (2026: W28 = Jul 5).
+function sbDiotWeek(d){
+    const day=new Date(d||new Date());day.setHours(12,0,0,0);
+    const start=new Date(day);start.setDate(day.getDate()-day.getDay());
+    const end=new Date(start);end.setDate(start.getDate()+6);
+    // Week number is counted from the Sunday that starts week 1 of the year the week ENDS in.
+    const y=end.getFullYear();
+    const jan1=new Date(y,0,1,12,0,0,0);
+    const w1=new Date(jan1);w1.setDate(jan1.getDate()-jan1.getDay());
+    const week=Math.round((start.getTime()-w1.getTime())/(7*864e5))+1;
+    return {start:isoDate(start),end:isoDate(end),week};
+}
+function sbDiotUrl(){
+    const w=sbDiotWeek();
+    const q=new URLSearchParams({
+        visualization:'card',breakdown:'default',layout:'ucros',periodicity:'WEEKLY',
+        startDate:w.start,endDate:w.end,
+        timeAggregationConfig:JSON.stringify({type:'Periodicity',value:'WEEKLY'}),
+        drilldowns:'[]',scopeType:'superRegion',scopeValue:'SDC',
+        pageFilters:JSON.stringify({filters:{dashboard:{location_super_region:['nIXD','1DC','rIXD','SDC']}}}),
+        publicTemplate:'SDC Quality ',profileBusiness:'GCF_IXD_PLUS',profileRegion:'NA',profileCountry:'US',
+        viewMode:'tabs',comparisonTable:'[]',business:'ATS_FREIGHT',analyzeDrilldowns:'[]',metrics:'[]',metricList:'[]',
+        dashboardID:'GCF_IXD_PLUS~NA~SDC Quality '
+    });
+    return 'https://perfectmile.a2z.com/?'+q.toString();
+}
+function renderDiot(){
+    try{
+        const w=sbDiotWeek();
+        const link='<a href="'+sbDiotUrl()+'" target="_blank" rel="noopener" style="color:#1565c0;text-decoration:underline;font-weight:700;">open PerfectMile</a>';
+        const valEl=document.getElementById('diot-value'),tgtEl=document.getElementById('diot-target'),dEl=document.getElementById('diot-delta'),note=document.getElementById('diot-note');
+        if(!valEl)return;
+        setEl('diot-week-label','W'+w.week+' \u00b7 PerfectMile SDC Quality \u00b7 lower is better');
+        let rec=null;
+        try{const raw=typeof GM_getValue==='function'?GM_getValue('sb_diot_v2',null):null;rec=(typeof raw==='string')?JSON.parse(raw):raw;}catch(e){rec=null;}
+        if(!rec||rec.value==null){
+            valEl.textContent='\u2014';valEl.style.color='';valEl.style.opacity='';
+            if(tgtEl)tgtEl.textContent='\u2014';
+            if(dEl){dEl.textContent='\u2014';dEl.style.color='';}
+            // (15.68.4) Point the owner at the PerfectMile status tag, which names the failing stage.
+            if(note)note.innerHTML='\u2139\uFE0F DIOT not loaded'+(rec?' (the stored record has no number)':'')+' \u2014 '+link+' and keep it open until the tag at its bottom-right says \u201cstored\u201d, then come back. No tag there means Tampermonkey is not running on perfectmile.a2z.com (allow that site in Tampermonkey).';
+            return;
+        }
+        const v=Number(rec.value),t=(rec.target==null)?null:Number(rec.target);
+        const esc=(s)=>String(s==null?'':s).replace(/[<>&"]/g,'');
+        // (15.68.4) This week = WEEKLY + this week's start date (from the page's "2026 - W48" control or
+        // the URL). When neither the page nor the URL carried a period (SPA dropped the parameters),
+        // a capture taken during the current week counts, with a note.
+        const noPeriod=!rec.periodicity&&!rec.startDate;
+        const tsThisWeek=!!rec.ts&&sbDiotWeek(new Date(rec.ts)).start===w.start;
+        const thisWeek=(rec.periodicity==='WEEKLY'&&rec.startDate===w.start)||(noPeriod&&tsThisWeek);
+        // Plain reason the record is not used as this week's DIOT (shown dimmed).
+        let whyNot='';
+        if(!thisWeek){
+            if(noPeriod)whyNot='it was captured in an earlier week';
+            else if(rec.periodicity&&rec.periodicity!=='WEEKLY')whyNot='PerfectMile was on a '+esc(rec.periodicity)+' view, not WEEKLY';
+            else if(!rec.startDate)whyNot='PerfectMile did not show which week it was on';
+            else whyNot='PerfectMile was on '+(rec.week?'W'+esc(rec.week)+' ':'')+'(week of '+esc(rec.startDate)+'), not W'+w.week+' (week of '+w.start+')';
+        }
+        // Lower is better. Prefer PerfectMile's own status word; fall back to value vs target.
+        const st=String(rec.status||'').toLowerCase();
+        let over=null;
+        if(/missed|not met/.test(st))over=true;
+        else if(/good|met|exceeded|on track/.test(st))over=false;
+        else if(t!=null)over=v>t;
+        const color=over==null?'':(over?'#c62828':'#2e7d32');
+        valEl.textContent=String(rec.valueText||v.toLocaleString());
+        valEl.style.color=color;
+        valEl.style.opacity=thisWeek?'':'0.55';
+        if(tgtEl)tgtEl.textContent=t!=null?t.toLocaleString():'\u2014';
+        if(dEl){
+            // Over (+) / under (−) the threshold. PerfectMile's Δ is a magnitude, so compute it.
+            const d=(t!=null)?v-t:null;
+            if(d==null||!isFinite(d)){dEl.textContent='\u2014';dEl.style.color='';}
+            else{
+                dEl.textContent=(d>0?'+':d<0?'\u2212':'')+Math.abs(Math.round(d*100)/100).toLocaleString();
+                dEl.style.color=color;
+            }
+        }
+        const when=rec.ts?new Date(rec.ts).toLocaleString([],{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):'earlier';
+        if(note){
+            if(thisWeek)note.innerHTML='\u2713 Captured '+when+(rec.status?' \u00b7 '+esc(rec.status):'')+(noPeriod?' \u00b7 week not shown on PerfectMile, assumed W'+w.week:'')+(t==null?' \u00b7 Threshold not found (PerfectMile shows it only in the status badge tooltip)':'')+' \u2014 '+link+' to refresh.';
+            else note.innerHTML='\u26A0\uFE0F Not this week\u2019s DIOT: '+whyNot+' (captured '+when+') \u2014 '+link+' for W'+w.week+'.';
+        }
+    }catch(e){console.warn('[SB-DIOT] render failed:',e&&e.message);}
+}
 // Session expired: show a CLICKABLE prompt in the GCA banner instead of auto-opening a
 // popup. The popup only opens when the user clicks it (a real user gesture), so it no longer
 // pops on its own from the 30s interval or a transient blip. Idempotent — safe to call repeatedly.
@@ -4405,6 +5233,7 @@ function promptGcaLogin(config){
     setEl('icqa-gca-value','\u2014');
     const banner=document.getElementById('icqa-gca-banner');
     if(banner)banner.style.background='#757575';
+    renderDeptGca('ib',null);renderDeptGca('ob',null);
     const upd=document.getElementById('icqa-gca-updated');
     if(upd){
         // Only (re)wire the prompt once; don't stack listeners on repeated calls.
@@ -4669,6 +5498,81 @@ function sbReportDayShifts(site,reportDay,fallback){
     };
     return[mk('prevNight','Nights',dPrev,'Prev night'),mk('day','Days',d0,'Day'),mk('tonight','Nights',d0,'Tonight')].filter(Boolean);
 }
+// ── QOL-CORE (15.68.0) ──
+// Shared helpers for the QoL features (design §3.2, §3.4, §3.6, §4.1, §12). No network, no
+// storage writes. Existing (15.67.0) code does not depend on any of this.
+const SB_SCHED_ESTIMATED=['FTW8','KRB5','ONT9'];   // schedules marked ESTIMATED in the SITE_SCHEDULES comments
+// Shift clock for one occurrence from sbShiftOccurrence (design §4.1). Shift = P1 start to P3 end, not
+// the padded full report window. A gap of 5 min or less between periods counts as productive (the
+// earlier period is extended to the next start). Explicit sched.breaks (AVP8 RT) are placed with the
+// offset-from-full-start rule of sbShiftProdIntervals and subtracted. Minutes are differences of
+// absolute ms, so midnight and DST are handled. `site` optional: omitted -> estimated=false and no
+// storage read; otherwise estimated = FTW8/KRB5/ONT9 without a user override for that shift type.
+function sbShiftClock(occ,now,site){
+    const nowMs=(now instanceof Date)?now.getTime():Number(now), MIN=60000;
+    const out={status:'unavailable',shiftStartMs:null,shiftEndMs:null,wallTotalMin:null,wallElapsedMin:null,wallRemainMin:null,
+        prodTotalMin:null,prodElapsedMin:null,prodRemainMin:null,breakRemainMin:null,period:null,pct:null,estimated:false,intervals:[]};
+    const sc=occ&&occ.sched;
+    if(!sc||!sc.full||sbValidateSched(sc)||!isFinite(nowMs))return out;
+    const raw=sbShiftProdIntervals(occ);
+    if(!raw.length)return out;
+    let prod=raw.map(p=>({name:p.name,s:p.s,e:p.e}));
+    for(let i=0;i<prod.length-1;i++){const gap=prod[i+1].s-prod[i].e;if(gap>0&&gap<=5*MIN)prod[i].e=prod[i+1].s;}
+    if(Array.isArray(sc.breaks)){
+        const fs=sc.full.sh*60+sc.full.sm;
+        const base=new Date(occ.start);base.setHours(12,0,0,0);
+        const at=(t)=>{const d=new Date(base);d.setDate(d.getDate()+Math.floor(t/1440));const m=t%1440;d.setHours(Math.floor(m/60),m%60,0,0);return d.getTime();};
+        sc.breaks.forEach(b=>{
+            const t1=sbParseHM(b&&b.start),t2=sbParseHM(b&&b.end);
+            if(t1==null||t2==null){dbg('[SB-CLOCK] break skipped',b);return;}
+            const o1=(t1-fs+1440)%1440;let o2=(t2-fs+1440)%1440;if(o2<=o1)o2+=1440;
+            const bs=at(fs+o1),be=at(fs+o2),next=[];
+            prod.forEach(p=>{
+                if(be<=p.s||bs>=p.e){next.push(p);return;}
+                if(bs>p.s)next.push({name:p.name,s:p.s,e:bs});
+                if(be<p.e)next.push({name:p.name,s:be,e:p.e});
+            });
+            prod=next;
+        });
+    }
+    const start=raw[0].s,end=raw[raw.length-1].e,wall=end-start;
+    const cn=Math.min(Math.max(nowMs,start),end);
+    let pTot=0,pEl=0;
+    prod.forEach(p=>{pTot+=p.e-p.s;pEl+=Math.max(0,Math.min(p.e,cn)-p.s);});
+    out.shiftStartMs=start;out.shiftEndMs=end;
+    out.wallTotalMin=wall/MIN;out.wallElapsedMin=(cn-start)/MIN;out.wallRemainMin=(end-cn)/MIN;
+    out.prodTotalMin=pTot/MIN;out.prodElapsedMin=pEl/MIN;out.prodRemainMin=(pTot-pEl)/MIN;
+    out.breakRemainMin=Math.max(0,(end-cn)-(pTot-pEl))/MIN;
+    out.pct=wall>0?Math.min(100,Math.max(0,(cn-start)/wall*100)):0;
+    if(nowMs<start){out.status='not-started';out.period='Pre-shift';}
+    else if(nowMs>=end){out.status='complete';out.period='Post-shift';}
+    else{out.status='in-progress';const cur=prod.find(p=>nowMs>=p.s&&nowMs<p.e);out.period=cur?cur.name:'Break';}
+    out.intervals=prod;
+    out.estimated=!!site&&SB_SCHED_ESTIMATED.indexOf(site)!==-1&&!(sbLoadSchedOverride(site)||{})[occ.type==='Nights'?'nights':'days'];
+    return out;
+}
+// Minutes -> 'h:mm'; '—' for null, NaN, Infinity, or negative.
+function sbFmtDur(min){if(typeof min!=='number'||!isFinite(min)||min<0)return'\u2014';const m=Math.round(min);return Math.floor(m/60)+':'+String(m%60).padStart(2,'0');}
+// HTML-escape report text, user-typed text, and SYNC Action text before it goes into new templates.
+function sbEsc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+// Context generation (design §3.4): bumped by the site/shift select hooks (and, later, history
+// enter/exit). New async paths capture it before awaiting and drop a response when it changed.
+let sbCtxGen=0;
+function sbCtxBump(reason){sbCtxGen++;if(reason==='site')sbClawState=null;dbg('[SB-CTX]',reason,sbCtxGen);}   // 15.68.2: clears the Claw-Back Simulator state on site change
+// In-memory fetch counters by source (design §3.2), reset on page load. Never touches the network.
+const sbFetchStats={MANUAL_FETCH:{},AUTO_REFRESH:{},CACHE_HIT:{},FETCH_ERROR:{}};
+function sbNoteFetch(kind,source){const b=sbFetchStats[kind];if(!b)return;const k=String(source||'unknown');b[k]=(b[k]||0)+1;dbg('[SB-FETCH]',kind,k,b[k]);}
+// Snip in progress (design §3.6): set in doSnip right after resetSnipState(), cleared at every
+// terminal point. Readers use sbSnipIsBusy(); the 20 s expiry guards against a missed path.
+let sbSnipBusy=false;
+let sbSnipBusyAt=0;
+function sbSnipDone(){ if(sbSnipBusy)dbg('[SB-SNIP] busy=false'); sbSnipBusy=false; }
+function sbSnipIsBusy(){ if(sbSnipBusy&&Date.now()-sbSnipBusyAt>20000)sbSnipDone(); return sbSnipBusy; }
+// Debug-only performance marks (design §12), active with localStorage.syncboard_debug='1'. Only new
+// QoL code uses sbSetInterval; existing setInterval calls are not changed.
+function sbPerf(label){ if(SB_DEBUG) console.log('[SB-PERF]', label, performance.now().toFixed(1)); }
+let sbIntervals=0;
+const sbSetInterval=SB_DEBUG ? (fn,ms,...a)=>{ sbIntervals++; dbg('[SB-PERF] setInterval #'+sbIntervals, ms); return window.setInterval(fn,ms,...a); } : window.setInterval;
 // Pure Expected calc for ONE dept. opts: {dept, plan24, shifts (sbReportDayShifts), shiftPlans
 // ({prevNight,day,tonight} -> number|null), planSrc ({key:'ALPS'|'LP input'}), reportDay, now}.
 // Returns {expected, parts:[{key,label,plan,src,elapsedMin,inDayMin,totalMin,exp}], fallback, title}.
@@ -5942,7 +6846,7 @@ function countUpEl(id,target,suffix,decimals){
     return el;
 }
 function setPctClass(el,pct){if(!el)return;el.classList.remove('pct-good','pct-warn','pct-bad');if(pct>=95)el.classList.add('pct-good');else if(pct>=80)el.classList.add('pct-warn');else if(pct>0)el.classList.add('pct-bad');}
-function setStatus(msg){const el=document.getElementById('last-update');if(el)el.textContent=msg;}
+function setStatus(msg){const el=document.getElementById('last-update');if(el)el.textContent=msg;}function sbProgressTick(total,write){let n=0;return p=>Promise.resolve(p).then(r=>{n++;try{write(n,total);}catch(e){}return r;});}   /* (15.68.8) VISUAL-POLISH V4: "n/N" fetch progress */function sbAsOfPanel(id,ts){const el=document.getElementById(id);if(!el)return;el.textContent=ts?'as of '+new Date(ts).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'';}   /* (15.68.8) V4: panel "as of" time (.sb-asof-panel, sb-nosnip) */
 
 // === PERIOD CHECK — blank future periods ===
 function hasPeriodStarted(period, config){
@@ -6299,6 +7203,262 @@ function renderCallback(elId,worker,actual,rate,shiftPlan,lpPlan,config){
     const html=line('Shift Plan',shiftPlan)+line('LP Shift Plan',lpPlan);
     el.innerHTML=html;   // empty when both caught up -> nothing shows
 }
+// ── QOL-PLANNER (15.68.1) ──
+// Labor Planner (design §6, Requirement 7). The Plan buttons on the Sync tab Inbound and DA cards
+// open an overlay with a local scenario copied from currentMetrics and the goal inputs. Nothing is
+// written back: no storage key, goal or LP input, or currentMetrics value changes, and the planner
+// makes no network request and sends no usage ping. Times use this computer's clock (D-7).
+// Time of the last rendered Get Data (set by one line in doFetch), shown as "Data hh:mm".
+let sbLastFetchAt=null;
+// DA planning basis (owner answer D-13): pick rate. The Load block is shown separately and selectable.
+const SB_PLAN_DA_DEFAULT_BASIS='pick';
+// Input limits [min, max] (design §6.5). Rate 0 is reported as "Rate is 0", not as invalid.
+const SB_PLAN_LIMITS={goal:[1,2000000],actual:[0,2000000],rate:[0.1,5000],hc:[0,2000],assume:[10,100],prodMin:[0,900]};
+// Parse a field: null when empty, NaN when not a number, else the number (commas allowed).
+function sbPlannerNum(v){if(v==null)return null;if(typeof v==='number')return isFinite(v)?v:NaN;const s=String(v).replace(/,/g,'').trim();if(s==='')return null;const n=Number(s);return isFinite(n)?n:NaN;}
+// Pure planner math (design §6.3, §6.5, §6.6). inputs: {goal, actual, rate, hc, assume, prodMin,
+// status} (numbers or strings; status from sbShiftClock). Returns {fields, val, out, why, indicator,
+// cls}: fields[k] is 'ok'|'missing'|'invalid'; each out value is a finite number or null, and why[k]
+// is the reason shown after "—" when out[k] is null. Never returns NaN or Infinity.
+function sbPlannerCalc(inputs){
+    const i=inputs||{}, L=SB_PLAN_LIMITS, fields={}, val={};
+    ['goal','actual','rate','hc','assume','prodMin'].forEach(k=>{
+        const n=sbPlannerNum(i[k]);let s='ok';
+        if(n===null)s='missing';
+        else if(isNaN(n)||n>L[k][1]||(n<L[k][0]&&!(k==='rate'&&n===0))||(k==='hc'&&n!==Math.floor(n)))s='invalid';
+        fields[k]=s;val[k]=s==='ok'?n:null;
+    });
+    const complete=i.status==='complete';
+    const out={remaining:null,effHrs:null,projected:null,pct:null,variance:null,reqHours:null,reqHC:null,addHC:null,reqRate:null,met:null};
+    const why={};
+    const need=ks=>{for(const k of ks){if(fields[k]!=='ok')return k==='goal'?'Enter a goal':fields[k]==='missing'?'Needs input':'Invalid input';}return null;};
+    const set=(k,ks,fn)=>{const r=need(ks);if(r){why[k]=r;return;}const v=fn();if(typeof v==='string'){why[k]=v;return;}if(typeof v!=='number'||!isFinite(v)){why[k]='Calculation error';return;}out[k]=v;};
+    set('remaining',['goal','actual'],()=>Math.max(0,val.goal-val.actual));
+    set('effHrs',complete?[]:['prodMin','assume'],()=>complete?0:val.prodMin/60*val.assume/100);
+    set('projected',complete?['actual']:['actual','rate','hc','prodMin','assume'],()=>complete?val.actual:val.actual+val.rate*val.hc*out.effHrs);
+    set('pct',['goal'],()=>out.projected==null?(why.projected||'Needs input'):out.projected/val.goal*100);
+    set('variance',['goal'],()=>out.projected==null?(why.projected||'Needs input'):out.projected-val.goal);
+    if(out.projected!=null&&out.pct!=null)out.met=out.projected>=val.goal;
+    const staff=(k,fn)=>set(k,['goal','actual'],()=>complete?'Shift complete':out.remaining===0?'Goal met':fn());
+    staff('reqHours',()=>fields.rate!=='ok'?need(['rate']):val.rate===0?'Rate is 0':out.remaining/val.rate);
+    staff('reqHC',()=>out.reqHours==null?why.reqHours:out.effHrs==null?why.effHrs:out.effHrs===0?'No productive time left':Math.ceil(out.reqHours/out.effHrs-1e-9));
+    staff('addHC',()=>out.reqHC==null?why.reqHC:fields.hc!=='ok'?need(['hc']):Math.max(0,out.reqHC-val.hc));
+    staff('reqRate',()=>fields.hc!=='ok'?need(['hc']):out.effHrs==null?why.effHrs:val.hc===0?'Headcount is 0':out.effHrs===0?'No productive time left':out.remaining/(val.hc*out.effHrs));
+    let indicator=null;
+    if(complete)indicator='Shift complete';
+    else if(out.remaining===0)indicator='Goal met';
+    else if(out.met===true)indicator='On pace to meet goal';
+    else if(out.met===false)indicator='Short of goal';
+    else why.indicator=need(['goal'])||why.projected||'Needs input';
+    const cls=out.pct==null?'':out.pct>=100?'pct-good':out.pct>=95?'pct-warn':'pct-bad';
+    return{fields,val,out,why,indicator,cls};
+}
+// Remaining productive minutes as the card pace text computes them (renderPaceInsight: P1 start to
+// P3 end minus a fixed 60 min, minute resolution). Used only to decide whether the IB note shows.
+function sbPlannerCardRemainMin(sched,now){
+    if(!sched||!sched.p1||!sched.p3)return null;
+    const d=(now instanceof Date)?now:new Date(now),cm=d.getHours()*60+d.getMinutes();
+    const prodStart=sched.p1.sh*60+sched.p1.sm,prodEnd=sched.p3.eh*60+sched.p3.em;
+    let shiftDuration,elapsed;
+    if(prodEnd>prodStart){shiftDuration=prodEnd-prodStart;elapsed=cm-prodStart;}
+    else{shiftDuration=(1440-prodStart)+prodEnd;elapsed=cm>=prodStart?cm-prodStart:(1440-prodStart)+cm;}
+    if(elapsed<0)elapsed=0;
+    const productiveDuration=shiftDuration-60;
+    const productiveElapsed=Math.min(elapsed,productiveDuration);
+    return Math.max(productiveDuration-productiveElapsed,0);
+}
+// Current headcount (design §6.2). 'ib' is the renderTargets ibActiveHC expression copied exactly,
+// 'pick' the obActiveHC expression, 'load' the same shape on dockHC. null without metrics.
+function sbPlannerHC(m,key){
+    if(!m||!m.ib||!m.ob)return null;
+    if(key==='ib')return (m.ib.p3?.headcount>0?m.ib.p3.headcount:m.ib.p2?.headcount>0?m.ib.p2.headcount:m.ib.p1?.headcount)||0;
+    if(key==='pick')return (m.ob.p3?.pickHC>0?m.ob.p3.pickHC:m.ob.p2?.pickHC>0?m.ob.p2.pickHC:m.ob.p1?.pickHC)||0;
+    if(key==='load')return (m.ob.p3?.dockHC>0?m.ob.p3.dockHC:m.ob.p2?.dockHC>0?m.ob.p2.dockHC:m.ob.p1?.dockHC)||0;
+    return null;
+}
+// Prefill values per basis from currentMetrics (design §6.2), or all null before Get Data.
+// loadAvailable: loaded units, TO Fluid Load JPH, and dock HC all above 0 (design §6.4).
+function sbPlannerPrefill(m){
+    const has=!!(m&&m.ib&&m.ob), ib=has?(m.ib.full||{}):{}, ob=has?(m.ob.full||{}):{};
+    const v=x=>has?((typeof x==='number'&&isFinite(x))?x:0):null;
+    const load={actual:v(ob.loadedUnits),rate:v(ob.fluidLoadRate),hc:sbPlannerHC(m,'load')};
+    return{hasData:has,
+        ib:{actual:v(ib.totalStow),rate:v(ib.rate),hc:sbPlannerHC(m,'ib')},
+        // (15.68.3) DA actual is loaded cases (the DA Sync Metrics total) on both bases; Pick keeps Pick Rate (D-13).
+        pick:{actual:v(ob.loadedUnits),rate:v(ob.pickRate),hc:sbPlannerHC(m,'pick')},
+        load:load,
+        loadAvailable:has&&load.actual>0&&load.rate>0&&load.hc>0};
+}
+// Copy Scenario text (design §6.6, Requirement 7.13): at most 12 lines with site, shift, department,
+// basis, inputs, outputs, the Estimate/Advisory label, and the data time. s: scenario numbers (or
+// null) and labels; r: the sbPlannerCalc result.
+function sbPlannerCopyText(s,r){
+    const D='\u2014', o=(r&&r.out)||{}, unit=s.dept==='da'&&s.basis==='load'?' JPH':'';
+    const rn=s.dept==='ib'?'Stow Rate':s.basis==='load'?'TO Fluid Load Rate':'Pick Rate', vol=s.dept==='ib'?'stowed cases':'loaded cases';
+    const n=(x,d)=>(typeof x==='number'&&isFinite(x))?fmt(x,d||0):D;
+    const t=s.dataAt?new Date(s.dataAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'none';
+    const head=[s.site||D,(s.shift||D)+(s.dateLabel?' '+s.dateLabel:''),s.dept==='da'?'DA':'Inbound'];
+    if(s.dept==='da')head.push('Basis: '+(s.basis==='load'?'Load':'Pick'));
+    head.push('Goal basis: '+(s.goalBasis==='lp'?'LP Shift Plan':'Shift Goal')+' '+n(s.goal),'Data '+t);
+    const lines=[
+        'SDC Sync Board \u00B7 Labor Planner (Estimate / Advisory)',
+        head.join(' \u00B7 '),
+        'Actual '+n(s.actual)+' '+vol+' \u00B7 '+rn+' '+n(s.curRate,1)+unit+' \u00B7 HC '+n(s.curHC)+' (current) \u2192 Sim HC '+n(s.simHC)+', Sim rate '+n(s.simRate,1),
+        'Productive time left '+sbFmtDur(s.prodMin)+' (assumption '+n(s.assume)+'%)',
+        'Projected EOS '+n(o.projected)+' ('+(o.pct==null?D:o.pct.toFixed(1)+'%')+' of goal, '+(o.variance==null?D:(o.variance>=0?'+':'')+fmt(o.variance))+') \u00B7 Goal met: '+(o.met==null?D:o.met?'yes':'no'),
+        'Remaining '+n(o.remaining)+' \u00B7 Required '+rn+' at sim HC '+n(o.reqRate,1)+unit+' \u00B7 Required HC '+n(o.reqHC)+(o.addHC==null?'':' (+'+fmt(o.addHC)+')'),
+        'Required labor hours '+n(o.reqHours,1)+' \u00B7 Estimates only; staffing is advisory'
+    ];
+    const status=r&&(r.indicator==='Shift complete'||r.indicator==='Goal met')?r.indicator:s.status==='not-started'?'Shift not started':null;
+    if(status)lines.push('Status: '+status);
+    return lines.join('\n');
+}
+// Plan buttons (design §6.1), mounted by sbQolInit when sbFeatureOn('planner'). Placed inside the card
+// title so the card header keeps its two-part layout; hidden in Snip by sb-nosnip.
+function sbPlannerMount(){
+    [['ib','.goal-card.ib-card .goal-title','Inbound'],['da','.goal-card.ob-card .goal-title','DA']].forEach(([d,sel,name])=>{
+        const t=document.querySelector('#sb-root '+sel);if(!t||t.querySelector('[data-plan]'))return;
+        const b=document.createElement('button');b.type='button';b.className='btn sb-mini-btn sb-nosnip';b.setAttribute('data-plan',d);
+        b.textContent='Plan';b.title='Labor Planner: simulate headcount and rate for '+name+' (estimates only)';b.setAttribute('aria-label','Open Labor Planner for '+name);
+        b.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();sbPlannerOpen(d);});
+        t.appendChild(b);
+    });
+}
+// The planner overlay. The template is fixed text only; every data value is written with .value or
+// textContent. Recompute runs on each input event and only updates the output cells.
+function sbPlannerOpen(dept){
+    const D='\u2014';
+    const st={dept:dept==='da'?'da':'ib',basis:SB_PLAN_DA_DEFAULT_BASIS,goalBasis:'shift'};
+    let pf=sbPlannerPrefill(null),clk=null,cardMin=null,ctx={site:'',shift:'',dateLabel:''},cur={actual:null,rate:null,hc:null},last=null;
+    const ex={};
+    const row=(label,cell)=>'<tr><td>'+label+'</td><td>'+cell+'</td></tr>';
+    const num=(f,min,max,step)=>'<input type="number" data-f="'+f+'" min="'+min+'" max="'+max+'" step="'+step+'" placeholder="Not available">';
+    const est=' <span class="sb-pl-tag">Estimate</span>', adv=' <span class="sb-pl-tag">Advisory</span>';
+    const html=['<div class="sb-pl">',
+        '<div class="sb-pl-row"><label>Department <select data-k="dept"><option value="ib">Inbound</option><option value="da">DA</option></select></label>',
+        '<label>Goal basis <select data-k="goalBasis"><option value="shift">Shift Goal</option><option value="lp">LP Shift Plan</option></select></label>',
+        '<label class="sb-pl-daonly">Projection basis <select data-k="basis"><option value="pick">Pick</option><option value="load">Load</option></select></label></div>',
+        '<div class="sb-pl-ctx" data-o="ctx" title="Times use this computer\'s clock."></div>',
+        '<table class="metrics-table sb-pl-in"><tbody>',
+        row('Goal',num('goal',1,2000000,1)),
+        row('<span data-o="actualLbl">Actual</span>',num('actual',0,2000000,1)),
+        row('<span data-o="rateLbl">Current rate</span>','<span data-o="curRate"></span>'),
+        row('Current headcount','<span data-o="curHC"></span>'),
+        row('Simulated headcount','<input type="range" data-s="hc" min="0" max="50" step="1" aria-label="Simulated headcount slider">'+num('hc',0,2000,1)),
+        row('Simulated rate','<input type="range" data-s="rate" min="0" max="300" step="0.1" aria-label="Simulated rate slider">'+num('rate',0,5000,0.1)),
+        row('Remaining wall-clock time','<span data-o="wall"></span>'),
+        row('Remaining scheduled breaks','<span data-o="brk"></span>'),
+        row('Remaining productive minutes',num('prodMin',0,900,1)),
+        row('<span title="Lower this only if your rate does not already reflect indirect time.">Productive-time assumption %</span>','<input type="range" data-s="assume" min="10" max="100" step="1" aria-label="Productive-time assumption slider">'+num('assume',10,100,1)),
+        '</tbody></table>',
+        '<div class="sb-pl-notes" data-o="notes"></div>',
+        '<table class="metrics-table sb-pl-out"><tbody>',
+        row('Projected EOS volume'+est,'<span data-o="projected"></span>'),
+        row('Projected % to goal'+est,'<span data-o="pct"></span>'),
+        row('Projected variance'+est,'<span data-o="variance"></span>'),
+        row('Goal status'+est,'<span data-o="indicator"></span>'),
+        row('Remaining volume to goal','<span data-o="remaining"></span>'),
+        row('Effective remaining productive time','<span data-o="effHrs"></span>'),
+        row('Required labor hours'+adv,'<span data-o="reqHours"></span>'),
+        row('Required rate at simulated HC'+adv,'<span data-o="reqRate"></span>'),
+        row('Required productive headcount'+adv,'<span data-o="reqHC"></span>'),
+        row('Additional headcount needed'+adv,'<span data-o="addHC"></span>'),
+        '</tbody></table>',
+        '<table class="metrics-table sb-pl-daonly"><thead><tr><th>DA at current values</th><th>Loaded cases</th><th>Rate</th><th>HC</th><th>Projected EOS'+est+'</th></tr></thead><tbody>',
+        '<tr><td>Pick projection</td><td data-o="pkU"></td><td data-o="pkR"></td><td data-o="pkH"></td><td data-o="pkP"></td></tr>',
+        '<tr><td>Load projection</td><td data-o="ldU"></td><td data-o="ldR"></td><td data-o="ldH"></td><td data-o="ldP"></td></tr>',
+        '</tbody></table>',
+        '<div class="sb-pl-btns"><button type="button" class="btn btn-small" data-a="reset">Reset Scenario</button><button type="button" class="btn btn-small btn-primary" data-a="copy">Copy Scenario</button></div>',
+        '</div>'].join('');
+    sbOverlayOpen({id:'planner',title:'Labor Planner',build:c=>{
+        c.innerHTML=html;
+        const q=s=>c.querySelector(s), F=k=>q('[data-f="'+k+'"]'), S=k=>q('[data-s="'+k+'"]'), O=k=>q('[data-o="'+k+'"]');
+        const txt=(k,v)=>{const el=O(k);if(el)el.textContent=v;};
+        const unit=()=>st.dept==='da'&&st.basis==='load'?' JPH':'';
+        const key=()=>st.dept==='ib'?'ib':st.basis;
+        // A prefilled field shows a rounded value but computes with the exact one until the user edits it.
+        const setF=(k,v,dec)=>{const el=F(k);if(!el)return;if(typeof v!=='number'||!isFinite(v)){el.value='';delete ex[k];}else{const s=dec!=null?String(Math.round(v*Math.pow(10,dec))/Math.pow(10,dec)):String(v);el.value=s;ex[k]={shown:s,v:v};}const sl=S(k);if(sl&&el.value!=='')sl.value=el.value;};
+        const rd=k=>{const el=F(k);if(!el)return null;if(el.validity&&el.validity.badInput)return 'x';if(ex[k]&&el.value===ex[k].shown)return ex[k].v;return el.value;};
+        const goalFor=()=>{const el=document.getElementById((st.dept==='ib'?'ib':'ob')+(st.goalBasis==='lp'?'-lp-plan-vol':'-goal-input'));const n=sbPlannerNum(el?el.value:null);return(n!=null&&n>0)?n:null;};
+        const readCtx=()=>{
+            const cfg=loadConfig(),type=cfg.shiftType==='Nights'?'Nights':'Days',sched=type==='Nights'?cfg.nights:cfg.days,now=new Date();
+            ctx={site:cfg.site||'',shift:type,dateLabel:''};clk=null;
+            try{const day=getShiftDates(cfg).startDate;ctx.dateLabel=(day.getMonth()+1)+'/'+day.getDate();clk=sbShiftClock(sbShiftOccurrence(sched,type,day),now,cfg.site);}catch(e){console.warn('[SB-PLAN] clock failed',e);clk=null;}
+            try{cardMin=sbPlannerCardRemainMin(sched,now);}catch(e){cardMin=null;}
+        };
+        const OUTS=['remaining','effHrs','projected','pct','variance','reqHours','reqHC','addHC','reqRate'];
+        const renderDa=inp=>{
+            [['pk','pick'],['ld','load']].forEach(([p,k])=>{
+                const b=pf[k];
+                txt(p+'U',b.actual==null?D:fmt(b.actual));txt(p+'R',b.rate==null?D:fmt(b.rate,1)+(k==='load'?' JPH':''));txt(p+'H',b.hc==null?D:fmt(b.hc));
+                let v;
+                if(k==='load'&&pf.hasData&&!pf.loadAvailable)v=D+' Unavailable';
+                else{const r=sbPlannerCalc({goal:inp.goal,actual:b.actual,rate:b.rate,hc:b.hc,assume:inp.assume,prodMin:inp.prodMin,status:inp.status});v=r.out.projected!=null?fmt(r.out.projected):D+' '+(r.why.projected||'Needs input');}
+                txt(p+'P',v);
+            });
+        };
+        const recompute=()=>{
+            try{
+                const inp={goal:rd('goal'),actual:rd('actual'),rate:rd('rate'),hc:rd('hc'),assume:rd('assume'),prodMin:rd('prodMin'),status:clk?clk.status:'unavailable'};
+                const r=sbPlannerCalc(inp);last={inp:inp,r:r};
+                ['goal','actual','rate','hc','assume','prodMin'].forEach(k=>{const el=F(k);if(!el)return;const bad=r.fields[k]==='invalid'||(k==='goal'&&r.fields[k]==='missing');el.classList.toggle('sb-pl-invalid',bad);el.setAttribute('aria-invalid',bad?'true':'false');});
+                const o=r.out,u=unit();
+                const show={remaining:v=>fmt(v),effHrs:v=>sbFmtDur(v*60),projected:v=>fmt(v),pct:v=>v.toFixed(1)+'%',variance:v=>(v>=0?'+':'')+fmt(v),reqHours:v=>fmt(v,1),reqHC:v=>fmt(v),addHC:v=>'+'+fmt(v),reqRate:v=>fmt(v,1)+u};
+                OUTS.forEach(k=>txt(k,o[k]==null?D+' '+(r.why[k]||'Needs input'):show[k](o[k])));
+                txt('indicator',r.indicator||D+' '+(r.why.indicator||'Needs input'));
+                ['projected','pct','variance','indicator'].forEach(k=>{const el=O(k);if(!el)return;el.classList.remove('pct-good','pct-warn','pct-bad');if(r.cls)el.classList.add(r.cls);});
+                if(st.dept==='da')renderDa(inp);
+            }catch(e){console.warn('[SB-PLAN] recompute failed',e);OUTS.concat(['indicator']).forEach(k=>txt(k,D+' Calculation error'));}
+        };
+        const load=()=>{
+            readCtx();
+            pf=sbPlannerPrefill(currentMetrics);
+            if(pf.hasData)sbNoteFetch('CACHE_HIT','planner');
+            const b=pf[key()];cur=b;
+            q('[data-k="dept"]').value=st.dept;q('[data-k="goalBasis"]').value=st.goalBasis;q('[data-k="basis"]').value=st.basis;
+            c.querySelectorAll('.sb-pl-daonly').forEach(el=>{el.style.display=st.dept==='da'?'':'none';});
+            S('hc').max=String(Math.max(50,2*(b.hc||0)));S('rate').max=String(b.rate>0?Math.round(2*b.rate*10)/10:300);
+            setF('goal',goalFor());setF('actual',b.actual);setF('hc',b.hc);setF('rate',b.rate,1);setF('assume',100);
+            const has=!!clk&&clk.status!=='unavailable';
+            setF('prodMin',has?clk.prodRemainMin:null,0);
+            const lbl=st.dept==='ib'?['Actual (stowed cases)','Current Stow Rate']:st.basis==='load'?['Actual (loaded cases)','Current TO Fluid Load Rate (JPH)']:['Actual (loaded cases)','Current Pick Rate'];
+            txt('actualLbl',lbl[0]);txt('rateLbl',lbl[1]);
+            txt('curRate',b.rate==null?'Not available':fmt(b.rate,1));txt('curHC',b.hc==null?'Not available':fmt(b.hc));
+            txt('wall',has?sbFmtDur(clk.wallRemainMin):'Unavailable');txt('brk',has?sbFmtDur(clk.breakRemainMin):'Unavailable');
+            const t=pf.hasData&&sbLastFetchAt?new Date(sbLastFetchAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):null;
+            txt('ctx',[ctx.site,ctx.shift+(ctx.dateLabel?' '+ctx.dateLabel:''),pf.hasData?'Data '+(t||'time unknown'):'No data yet. Run Get Data or type the values.'].filter(Boolean).join(' \u00B7 '));
+            const notes=[];
+            if(!has)notes.push('Schedule unavailable. Enter remaining productive minutes.');
+            else if(clk.status==='not-started')notes.push('Shift not started. The full productive time is used.');
+            else if(clk.status==='complete')notes.push('Shift complete.');
+            if(has&&clk.estimated)notes.push('Schedule is estimated for this site.');
+            if(st.dept==='ib')notes.push('Stow Rate counts Cases Stowed per hour; the actual (Sync Metrics) also includes Pallet Cases Stowed.');
+            if(st.dept==='ib'&&has&&cardMin!=null&&Math.round(clk.prodRemainMin-cardMin)!==0)notes.push('Card pace text uses a fixed 60-min break; this planner uses the site schedule.');
+            if(st.dept==='da'){
+                notes.push('Pick basis projects loaded cases with Pick Rate \u00D7 pick HC, like the card pace text. Pick Rate counts picked cases per hour, not loaded cases.');
+                if(pf.hasData&&!pf.loadAvailable)notes.push(st.basis==='load'?'Loading capacity unavailable. Enter load values or switch to Pick.':'Loading capacity unavailable. Showing the Pick Rate projection.');
+                if(st.basis==='load')notes.push('TO Fluid Load Rate counts jobs per hour; loaded cases also include dock pallet cases and loaded totes.');
+            }
+            const nb=O('notes');nb.textContent='';notes.forEach(s=>{const d=document.createElement('div');d.textContent=s;nb.appendChild(d);});
+            recompute();
+        };
+        c.addEventListener('input',e=>{const t=e.target;if(!t||!t.dataset)return;if(t.dataset.s){const n=F(t.dataset.s);if(n)n.value=t.value;}else if(t.dataset.f){const s=S(t.dataset.f);if(s&&t.value!=='')s.value=t.value;}else return;recompute();});
+        c.addEventListener('change',e=>{const k=e.target&&e.target.dataset&&e.target.dataset.k;if(!k)return;st[k]=e.target.value;load();});
+        F('assume').addEventListener('blur',()=>{const el=F('assume'),n=sbPlannerNum(el.value);el.value=(n===null||isNaN(n))?'100':String(Math.min(100,Math.max(10,n)));S('assume').value=el.value;recompute();});
+        q('[data-a="reset"]').addEventListener('click',()=>load());
+        q('[data-a="copy"]').addEventListener('click',()=>{
+            try{
+                if(!last)recompute();
+                const p=last.inp,v=k=>{const n=sbPlannerNum(p[k]);return(n==null||isNaN(n))?null:n;};
+                const text=sbPlannerCopyText({site:ctx.site,shift:ctx.shift,dateLabel:ctx.dateLabel,dept:st.dept,basis:st.basis,goalBasis:st.goalBasis,
+                    goal:v('goal'),actual:v('actual'),curRate:cur.rate,curHC:cur.hc,simHC:v('hc'),simRate:v('rate'),assume:v('assume'),prodMin:v('prodMin'),
+                    dataAt:pf.hasData?sbLastFetchAt:null,status:p.status},last.r);
+                GM_setClipboard(text,'text');sbToast('Copied');
+            }catch(e){console.warn('[SB-PLAN] copy failed',e);sbToast('Copy failed');}
+        });
+        load();
+    }});
+}
 // NOTE: renamed from renderFastStart -> renderFastStartRow. There is a SECOND function named
 // renderFastStart (the Fast Start TAB table renderer) later in the file; because JS hoists the
 // last declaration, that one was shadowing this one and the IB/OB Fast Start row never rendered.
@@ -6481,15 +7641,44 @@ function updatePeriodDots(){
     ['p1','p2','p3'].forEach((k,i)=>{const el=document.getElementById('dot-'+k);if(!el)return;el.classList.remove('active','completed');const p=[sched.p1,sched.p2,sched.p3][i];if(inPeriod(p))el.classList.add('active');else if(pastPeriod(p))el.classList.add('completed');});
 }
 
+// (15.68.9) VISUAL-POLISH V5: glossary for the static abbreviation labels in buildHTML (native title, not captured by Snip).
+const SB_GLOSSARY=Object.freeze({
+    CPLH:'CPLH = cases per labor hour: volume divided by total labor hours',
+    LP:'LP = Labor Plan (GalaxyBI). LP values are the planned targets for this site and day',
+    LPPCT:'Actual as a percent of the Labor Plan (LP) target',
+    RSR:'RSR = Receive Rate: IDRT jobs per hour (JPH) from the FCLM function rollup',
+    CTI:'CTI / PTI = Case Transfer In / Pallet Transfer In',
+    JPH:'JPH = jobs per hour',
+    UPH:'UPH = units per hour',
+    DA:'DA = the outbound department on this board (Transfer Out pick and dock load)',
+    DPMO:'DPMO = defects per million opportunities',
+    BB:'24hr BB = the LP 24-hour volume goal for this weekday (GalaxyBI Week Capacity), counted over the calendar day 00:00 to 23:59',
+    SOS:'SOS = start of shift. Fast Start target in minutes (clock-in to first activity), compared with the P1 Fast Start value',
+    EOL:'EOL Fast Start target in minutes (clock-in to first activity), compared with the P2 Fast Start value',
+    IPT:'IPT Backlog = forecasted days of end Transfer In / Transfer Out backlog, read from the SandOP Network Viewer',
+    GCA:'GCA = Guided Coaching: pending coaching sessions still to deliver. Target 0',
+    TOT:'TOT = Time Off Task, from the PPR report for 30 min before SOS to 15 min after EOS',
+    RO:'% to RO = the ICQA RO Rate (IC/QA/CS row of the PPR report) as a percent of the RO target',
+    DC:'DC% = Direct Count %: SBC - Library Deep plus Other Library Deep hours, divided by total ICQA paid hours (function rollup)',
+    SBCRATE:'SimpleBinCount JPH \u00b7 SBC - Library Deep',
+    ANDONRATE:'AndonInspection JPH \u00b7 Andon Bin Chk WAVE',
+    VRETWTD:'Pack units so far this VRET week',
+    VRETGOAL:'Weekly Pack goal (units), set on the VRETs tab',
+    VRETPCT:'Pack WTD as a percent of the full weekly goal (not of the expected WTD)',
+    VRETDELTA:'Pack WTD minus expected WTD (weekly goal x days elapsed / 7). Positive = ahead',
+    VRETKWTD:'Pack WTD / expected WTD (weekly goal x days elapsed / 7). The % below is against the full weekly goal',
+    VRETKDELTA:'Pack WTD minus expected WTD (weekly goal x days elapsed / 7), not minus the full weekly goal'
+});
+function sbGlossTip(k){const t=SB_GLOSSARY[k];return t?' title="'+t+'"':'';}
 // === HTML ===
 function buildHTML(){return `
 <nav class="topnav"><div class="topnav-left"><span class="logo"><svg width="28" height="28" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><circle cx="50" cy="50" r="46" fill="#333A44" stroke="#4a9eff" stroke-width="4"/><path d="M25 65 L25 40 L50 28 L75 40 L75 65 Z" fill="none" stroke="#E8EAED" stroke-width="3" stroke-linejoin="round"/><line x1="25" y1="65" x2="75" y2="65" stroke="#E8EAED" stroke-width="3"/><rect x="30" y="45" width="16" height="20" fill="none" stroke="#E8EAED" stroke-width="2"/><line x1="30" y1="50" x2="46" y2="50" stroke="#E8EAED" stroke-width="1.5"/><line x1="30" y1="55" x2="46" y2="55" stroke="#E8EAED" stroke-width="1.5"/><line x1="30" y1="60" x2="46" y2="60" stroke="#E8EAED" stroke-width="1.5"/><rect x="54" y="48" width="14" height="17" fill="none" stroke="#E8EAED" stroke-width="2"/><rect x="57" y="52" width="4" height="5" fill="#E8EAED"/><rect x="62" y="55" width="3" height="4" fill="#E8EAED"/></svg></span><h1 class="site-title">FC Sync Board<span style="display:block;font-size:11px;font-weight:800;color:#146EB4;letter-spacing:.3px;margin-top:-1px;">by snodgtyl <span id="sb-ver-badge" style="font-weight:600;color:#888;"><a href="${SB_INSTALL_URL}" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:underline;" title="Click to open the update / install page">v${SB_VERSION}</a></span></span></h1>
-<div class="nav-tabs"><button class="nav-tab active" data-tab="sync">Sync IB-OB</button><button class="nav-tab" data-tab="hourly">Hourly</button><button class="nav-tab" data-tab="faststart">Fast Start</button><button class="nav-tab" data-tab="icqa">ICQA</button><button class="nav-tab" data-tab="vrets">VRETs</button><button class="nav-tab" data-tab="eoswash">EOS Wash</button><button class="nav-tab" data-tab="settings">Settings</button></div></div>
-<div id="sb-truck-road" title="SDC Sync Board"><div class="sb-banner"><span class="sb-banner-smile" aria-hidden="true"></span><span class="sb-banner-text">S D C &nbsp;&middot;&nbsp; S Y N C &nbsp;&middot;&nbsp; B O A R D</span><span class="sb-banner-smile" aria-hidden="true"></span></div></div>
+<div class="nav-tabs"><button class="nav-tab active" data-tab="sync">Sync IB-OB</button><button class="nav-tab" data-tab="hourly">Hourly</button><button class="nav-tab" data-tab="faststart">Fast Start</button><button class="nav-tab" data-tab="icqa">ICQA</button><button class="nav-tab" data-tab="vrets">VRETs</button><button class="nav-tab" data-tab="history">History</button><button class="nav-tab" data-tab="eoswash">EOS Wash</button><button class="nav-tab" data-tab="settings">Settings</button></div></div>
+<div id="sb-nav-mid"><div id="sb-truck-road" title="SDC Sync Board"><div class="sb-banner"><span class="sb-banner-smile" aria-hidden="true"></span><span class="sb-banner-text">S D C &nbsp;&middot;&nbsp; S Y N C &nbsp;&middot;&nbsp; B O A R D</span><span class="sb-banner-smile" aria-hidden="true"></span></div></div><span id="last-update" class="meta-text">Ready</span></div>
 <div id="sb-truck-road-OLD" style="display:none;" title="Peccy at the beach"><svg class="sb-scene" viewBox="0 0 300 30" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="sbSky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9fd8ff"/><stop offset="1" stop-color="#d8f1ff"/></linearGradient><linearGradient id="sbSea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2bb3c0"/><stop offset="1" stop-color="#1f8fb0"/></linearGradient><linearGradient id="sbSand" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f6e3b4"/><stop offset="1" stop-color="#eccf8c"/></linearGradient></defs><rect x="0" y="0" width="300" height="30" fill="url(#sbSky)"/><g class="sb-sun"><circle cx="252" cy="9" r="6" fill="#FFD34E"/><circle cx="252" cy="9" r="9" fill="#FFD34E" opacity=".25"/></g><g class="sb-cloud" opacity=".9"><ellipse cx="60" cy="7" rx="11" ry="3.4" fill="#fff"/><ellipse cx="70" cy="8" rx="8" ry="3" fill="#fff"/></g><g class="sb-cloud2" opacity=".8"><ellipse cx="150" cy="5" rx="9" ry="3" fill="#fff"/><ellipse cx="158" cy="6" rx="6" ry="2.4" fill="#fff"/></g><rect x="0" y="15" width="300" height="9" fill="url(#sbSea)"/><path class="sb-wave" d="M0 16 q10 2 20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0" fill="none" stroke="#bfeef4" stroke-width="1" opacity=".7"/><rect x="0" y="23" width="300" height="7" fill="url(#sbSand)"/><g transform="translate(214,2)"><rect x="9" y="3" width="2.5" height="18" rx="1.2" fill="#8a5a2b"/><g class="sb-palm"><path d="M10 4 q-11 -3 -17 2 q10 -1 17 1" fill="#2e9b4e"/><path d="M10 4 q11 -3 17 2 q-10 -1 -17 1" fill="#36b05c"/><path d="M10 4 q-5 -9 -13 -9 q7 4 13 10" fill="#2e9b4e"/><path d="M10 4 q5 -9 13 -9 q-7 4 -13 10" fill="#36b05c"/></g><circle cx="7" cy="7" r="1.3" fill="#6b4423"/><circle cx="13" cy="7" r="1.3" fill="#6b4423"/></g><g class="sb-peccy-g" transform="translate(16,6)"><ellipse cx="12" cy="20" rx="11" ry="2" fill="rgba(0,0,0,.12)"/><rect x="2" y="0" width="20" height="20" rx="9" fill="#FF9D14"/><g class="sb-peccy-arm"><rect x="20" y="4" width="4" height="8" rx="2" fill="#FF9D14"/></g><g fill="#1a2733"><rect x="5" y="6" width="6.5" height="3.4" rx="1.4"/><rect x="12.5" y="6" width="6.5" height="3.4" rx="1.4"/><rect x="11" y="7" width="2" height="1.2"/></g><path d="M8 13 Q12 16.5 16 13" fill="none" stroke="#1a2733" stroke-width="1.3" stroke-linecap="round"/></g></svg></div>
 <div class="topnav-right"><select id="site-select" class="select-input"></select><select id="shift-select" class="select-input"><option value="Days">Days</option><option value="Nights">Nights</option></select>
 <div class="period-indicator"><span class="period-dot" id="dot-p1">P1</span><span class="period-dot" id="dot-p2">P2</span><span class="period-dot" id="dot-p3">P3</span></div>
-<button id="btn-fetch" class="btn btn-primary">\u25B6 Get Data</button><button id="btn-snip" class="btn btn-snip">\uD83D\uDCF7 Snip</button><button id="btn-dark" class="btn" style="background:#333;color:#fff;border-color:#333;">\u263D</button><button id="btn-exit" class="btn btn-danger">\u2715 Exit</button><span id="last-update" class="meta-text">Ready</span></div></nav>
+<button id="btn-fetch" class="btn btn-primary">\u25B6 Get Data</button><button id="btn-snip" class="btn btn-snip">\uD83D\uDCF7 Snip</button><button id="btn-dark" class="btn" style="background:#333;color:#fff;border-color:#333;">\u263D</button><button id="btn-exit" class="btn btn-danger">\u2715 Exit</button></div></nav>
 
 <main id="tab-sync" class="tab-content active">
 <div class="targets-panel targets-panel-top"><h3 class="panel-title" style="display:flex;justify-content:space-between;align-items:center;">
@@ -6498,7 +7687,7 @@ function buildHTML(){return `
 <div id="spt-targets-view">
 <div class="target-groups-row">
 <div class="tg-compact"><h4>INBOUND</h4><table class="target-table"><thead><tr><th></th><th>Target</th><th>%</th></tr></thead><tbody>
-<tr><td>24 HR BB GOAL</td><td><span id="ib-bb-goal" style="font-weight:bold;">\u2014</span></td><td></td></tr>
+<tr><td${sbGlossTip('BB')}>24 HR BB GOAL</td><td><span id="ib-bb-goal" style="font-weight:bold;">\u2014</span></td><td></td></tr>
 <tr><td>IB GOAL</td><td><input type="number" id="ib-goal-input" class="target-input"></td><td><span id="ib-goal-pct">\u2014</span></td></tr>
 <tr><td>IB LP SHIFT PLAN</td><td><input type="number" id="ib-lp-plan-vol" class="target-input"></td><td></td></tr>
 <tr><td>STOW RATE</td><td><input type="number" id="ib-rate-target" class="target-input"></td><td><span id="ib-rate-pct">\u2014</span></td></tr>
@@ -6506,11 +7695,11 @@ function buildHTML(){return `
 <tr class="lp-row"><td>IB LP CPLH</td><td><span id="spt-ib-lp-cplh" class="lp-val">\u2014</span></td><td></td></tr>
 <tr><td>PLANNED DENSITY</td><td><input type="number" id="ib-density-target" class="target-input" step="0.01"></td><td><span id="ib-density-pct">\u2014</span></td></tr>
 <tr class="lp-row"><td>IB LP DENSITY</td><td><span id="spt-ib-lp-density" class="lp-val">\u2014</span></td><td></td></tr>
-<tr><td>SOS FAST START</td><td><input type="number" id="ib-fast-sos" class="target-input" value="13" readonly style="background:#eee;color:#333;cursor:default;"></td><td><span id="ib-fast-sos-pct">\u2014</span></td></tr>
-<tr><td>EOL FAST START</td><td><input type="number" id="ib-fast-eol" class="target-input" value="18" readonly style="background:#eee;color:#333;cursor:default;"></td><td><span id="ib-fast-eol-pct">\u2014</span></td></tr>
+<tr><td${sbGlossTip('SOS')}>SOS FAST START</td><td><input type="number" id="ib-fast-sos" class="target-input" value="13" readonly style="background:#eee;color:#333;cursor:default;"></td><td><span id="ib-fast-sos-pct">\u2014</span></td></tr>
+<tr><td${sbGlossTip('EOL')}>EOL FAST START</td><td><input type="number" id="ib-fast-eol" class="target-input" value="18" readonly style="background:#eee;color:#333;cursor:default;"></td><td><span id="ib-fast-eol-pct">\u2014</span></td></tr>
 </tbody></table></div>
 <div class="tg-compact"><h4>DA</h4><table class="target-table"><thead><tr><th></th><th>Target</th><th>%</th></tr></thead><tbody>
-<tr><td>24 HR BB GOAL</td><td><span id="ob-bb-goal" style="font-weight:bold;">\u2014</span></td><td></td></tr>
+<tr><td${sbGlossTip('BB')}>24 HR BB GOAL</td><td><span id="ob-bb-goal" style="font-weight:bold;">\u2014</span></td><td></td></tr>
 <tr><td>DA GOAL</td><td><input type="number" id="ob-goal-input" class="target-input"></td><td><span id="ob-goal-pct">\u2014</span></td></tr>
 <tr><td>OB LP SHIFT PLAN</td><td><input type="number" id="ob-lp-plan-vol" class="target-input"></td><td></td></tr>
 <tr><td>PICK RATE</td><td><input type="number" id="ob-rate-target" class="target-input"></td><td><span id="ob-rate-pct">\u2014</span></td></tr>
@@ -6518,8 +7707,8 @@ function buildHTML(){return `
 <tr class="lp-row"><td>DA LP CPLH</td><td><span id="spt-ob-lp-cplh" class="lp-val">\u2014</span></td><td></td></tr>
 <tr><td>PLANNED DENSITY</td><td><input type="number" id="ob-density-target" class="target-input" step="0.01"></td><td><span id="ob-density-pct">\u2014</span></td></tr>
 <tr class="lp-row"><td>DA LP DENSITY</td><td><span id="spt-ob-lp-density" class="lp-val">\u2014</span></td><td></td></tr>
-<tr><td>SOS FAST START</td><td><input type="number" id="ob-fast-sos" class="target-input" value="13" readonly style="background:#eee;color:#333;cursor:default;"></td><td><span id="ob-fast-sos-pct">\u2014</span></td></tr>
-<tr><td>EOL FAST START</td><td><input type="number" id="ob-fast-eol" class="target-input" value="18" readonly style="background:#eee;color:#333;cursor:default;"></td><td><span id="ob-fast-eol-pct">\u2014</span></td></tr>
+<tr><td${sbGlossTip('SOS')}>SOS FAST START</td><td><input type="number" id="ob-fast-sos" class="target-input" value="13" readonly style="background:#eee;color:#333;cursor:default;"></td><td><span id="ob-fast-sos-pct">\u2014</span></td></tr>
+<tr><td${sbGlossTip('EOL')}>EOL FAST START</td><td><input type="number" id="ob-fast-eol" class="target-input" value="18" readonly style="background:#eee;color:#333;cursor:default;"></td><td><span id="ob-fast-eol-pct">\u2014</span></td></tr>
 </tbody></table></div>
 </div>
 <div id="sort-targets-right" class="sort-tgt"><h4>SORT</h4><table class="target-table sort-tgt-table"><thead><tr><th></th><th>Vol Plan</th><th>Rate Plan</th></tr></thead><tbody>
@@ -6541,14 +7730,14 @@ function buildHTML(){return `
 <div id="spt-current-view" style="display:none;">
 <div class="day-report-title">24hr Reporting \u2014 <span id="spt-current-date">Current Day</span></div>
 <table class="target-table day-table"><thead><tr><th></th><th>Plan</th><th>Actual</th><th>Expected</th><th>Status</th><th>% to Goal</th><th>Variance</th></tr></thead><tbody>
-<tr><td>IB 24hr BB</td><td id="cd-ib-bb-plan">\u2014</td><td id="cd-ib-bb-act">\u2014</td><td id="cd-ib-bb-exp">\u2014</td><td id="cd-ib-bb-status">\u2014</td><td id="cd-ib-bb-pct">\u2014</td><td id="cd-ib-bb-var">\u2014</td></tr>
+<tr><td${sbGlossTip('BB')}>IB 24hr BB</td><td id="cd-ib-bb-plan">\u2014</td><td id="cd-ib-bb-act">\u2014</td><td id="cd-ib-bb-exp">\u2014</td><td id="cd-ib-bb-status">\u2014</td><td id="cd-ib-bb-pct">\u2014</td><td id="cd-ib-bb-var">\u2014</td></tr>
 <tr><td>IB LP Density</td><td id="cd-ib-den-plan">\u2014</td><td id="cd-ib-den-act">\u2014</td><td></td><td></td><td></td><td id="cd-ib-den-var">\u2014</td></tr>
 <tr><td>IB LP CPLH</td><td id="cd-ib-cplh-plan">\u2014</td><td id="cd-ib-cplh-act">\u2014</td><td></td><td></td><td></td><td id="cd-ib-cplh-var">\u2014</td></tr>
 <tr class="day-gap"><td colspan="7"></td></tr>
-<tr><td>DA 24hr BB</td><td id="cd-da-bb-plan">\u2014</td><td id="cd-da-bb-act">\u2014</td><td id="cd-da-bb-exp">\u2014</td><td id="cd-da-bb-status">\u2014</td><td id="cd-da-bb-pct">\u2014</td><td id="cd-da-bb-var">\u2014</td></tr>
+<tr><td${sbGlossTip('BB')}>DA 24hr BB</td><td id="cd-da-bb-plan">\u2014</td><td id="cd-da-bb-act">\u2014</td><td id="cd-da-bb-exp">\u2014</td><td id="cd-da-bb-status">\u2014</td><td id="cd-da-bb-pct">\u2014</td><td id="cd-da-bb-var">\u2014</td></tr>
 <tr><td>DA LP Density</td><td id="cd-da-den-plan">\u2014</td><td id="cd-da-den-act">\u2014</td><td></td><td></td><td></td><td id="cd-da-den-var">\u2014</td></tr>
 <tr><td>DA LP CPLH</td><td id="cd-da-cplh-plan">\u2014</td><td id="cd-da-cplh-act">\u2014</td><td></td><td></td><td></td><td id="cd-da-cplh-var">\u2014</td></tr>
-<tr class="row-combined-bb"><td>Combined 24hr BB</td><td id="cd-cb-bb-plan">\u2014</td><td id="cd-cb-bb-act">\u2014</td><td id="cd-cb-bb-exp">\u2014</td><td id="cd-cb-bb-status">\u2014</td><td id="cd-cb-bb-pct">\u2014</td><td id="cd-cb-bb-var">\u2014</td></tr>
+<tr class="row-combined-bb"><td${sbGlossTip('BB')}>Combined 24hr BB</td><td id="cd-cb-bb-plan">\u2014</td><td id="cd-cb-bb-act">\u2014</td><td id="cd-cb-bb-exp">\u2014</td><td id="cd-cb-bb-status">\u2014</td><td id="cd-cb-bb-pct">\u2014</td><td id="cd-cb-bb-var">\u2014</td></tr>
 <tr class="day-gap"><td colspan="7"></td></tr>
 <tr><td>Throughput LP CPLH</td><td id="cd-tp-cplh-plan">\u2014</td><td id="cd-tp-cplh-act">\u2014</td><td></td><td></td><td></td><td id="cd-tp-cplh-var">\u2014</td></tr>
 <tr class="day-gap"><td colspan="7"></td></tr>
@@ -6560,14 +7749,14 @@ function buildHTML(){return `
 <div id="spt-prior-view" style="display:none;">
 <div class="day-report-title">24hr Reporting \u2014 <span id="spt-prior-date">Prior Day</span></div>
 <table class="target-table day-table"><thead><tr><th></th><th>Plan</th><th>Actual</th><th>Expected</th><th>Status</th><th>% to Goal</th><th>Variance</th></tr></thead><tbody>
-<tr><td>IB 24hr BB</td><td id="pd-ib-bb-plan">\u2014</td><td id="pd-ib-bb-act">\u2014</td><td id="pd-ib-bb-exp">\u2014</td><td id="pd-ib-bb-status">\u2014</td><td id="pd-ib-bb-pct">\u2014</td><td id="pd-ib-bb-var">\u2014</td></tr>
+<tr><td${sbGlossTip('BB')}>IB 24hr BB</td><td id="pd-ib-bb-plan">\u2014</td><td id="pd-ib-bb-act">\u2014</td><td id="pd-ib-bb-exp">\u2014</td><td id="pd-ib-bb-status">\u2014</td><td id="pd-ib-bb-pct">\u2014</td><td id="pd-ib-bb-var">\u2014</td></tr>
 <tr><td>IB LP Density</td><td id="pd-ib-den-plan">\u2014</td><td id="pd-ib-den-act">\u2014</td><td></td><td></td><td></td><td id="pd-ib-den-var">\u2014</td></tr>
 <tr><td>IB LP CPLH</td><td id="pd-ib-cplh-plan">\u2014</td><td id="pd-ib-cplh-act">\u2014</td><td></td><td></td><td></td><td id="pd-ib-cplh-var">\u2014</td></tr>
 <tr class="day-gap"><td colspan="7"></td></tr>
-<tr><td>DA 24hr BB</td><td id="pd-da-bb-plan">\u2014</td><td id="pd-da-bb-act">\u2014</td><td id="pd-da-bb-exp">\u2014</td><td id="pd-da-bb-status">\u2014</td><td id="pd-da-bb-pct">\u2014</td><td id="pd-da-bb-var">\u2014</td></tr>
+<tr><td${sbGlossTip('BB')}>DA 24hr BB</td><td id="pd-da-bb-plan">\u2014</td><td id="pd-da-bb-act">\u2014</td><td id="pd-da-bb-exp">\u2014</td><td id="pd-da-bb-status">\u2014</td><td id="pd-da-bb-pct">\u2014</td><td id="pd-da-bb-var">\u2014</td></tr>
 <tr><td>DA LP Density</td><td id="pd-da-den-plan">\u2014</td><td id="pd-da-den-act">\u2014</td><td></td><td></td><td></td><td id="pd-da-den-var">\u2014</td></tr>
 <tr><td>DA LP CPLH</td><td id="pd-da-cplh-plan">\u2014</td><td id="pd-da-cplh-act">\u2014</td><td></td><td></td><td></td><td id="pd-da-cplh-var">\u2014</td></tr>
-<tr class="row-combined-bb"><td>Combined 24hr BB</td><td id="pd-cb-bb-plan">\u2014</td><td id="pd-cb-bb-act">\u2014</td><td id="pd-cb-bb-exp">\u2014</td><td id="pd-cb-bb-status">\u2014</td><td id="pd-cb-bb-pct">\u2014</td><td id="pd-cb-bb-var">\u2014</td></tr>
+<tr class="row-combined-bb"><td${sbGlossTip('BB')}>Combined 24hr BB</td><td id="pd-cb-bb-plan">\u2014</td><td id="pd-cb-bb-act">\u2014</td><td id="pd-cb-bb-exp">\u2014</td><td id="pd-cb-bb-status">\u2014</td><td id="pd-cb-bb-pct">\u2014</td><td id="pd-cb-bb-var">\u2014</td></tr>
 <tr class="day-gap"><td colspan="7"></td></tr>
 <tr><td>Throughput LP CPLH</td><td id="pd-tp-cplh-plan">\u2014</td><td id="pd-tp-cplh-act">\u2014</td><td></td><td></td><td></td><td id="pd-tp-cplh-var">\u2014</td></tr>
 <tr class="day-gap"><td colspan="7"></td></tr>
@@ -6578,7 +7767,7 @@ function buildHTML(){return `
 
 <!-- DEPT BACKLOG: shown only for the Current Day / Prior Day views (hidden for Shift Plan Targets) -->
 <div id="spt-dept-backlog" class="sort-tgt dept-tgt" style="display:none;margin-top:6px;padding-top:6px;border-top:2px solid #000;"><h4 style="color:#333;">DEPT BACKLOG</h4>
-<table class="target-table dept-table"><thead><tr><th></th><th>Units</th><th>Cases</th><th>Days (Units)</th><th>Days (Cases)</th><th>IPT Backlog</th></tr></thead><tbody>
+<table class="target-table dept-table"><thead><tr><th></th><th>Units</th><th>Cases</th><th>Days (Units)</th><th>Days (Cases)</th><th${sbGlossTip('IPT')}>IPT Backlog</th></tr></thead><tbody>
 <tr><td>Inbound Backlog</td>
 <td><span id="dept-ib-units" class="dept-val">&mdash;</span></td>
 <td><span id="dept-ib-cases" class="dept-val">&mdash;</span></td>
@@ -6604,40 +7793,48 @@ function buildHTML(){return `
 <table class="actions-table" style="margin-top:8px;width:100%;"><thead><tr><th style="width:55px;">Time</th><th>Action Item</th><th style="width:100px;">Owner</th><th style="width:90px;">Status</th><th style="width:20px;"></th></tr></thead><tbody id="actions-body"></tbody></table></section>
 
 <section class="metrics-section ib-section"><div class="section-header"><h2>INBOUND | NTP</h2><span class="fclm-timestamp" id="ib-timestamp">\u2014</span></div>
+<div class="dept-gca-banner" id="ib-gca-banner" title="Pending Guided Coaching sessions with a STOW coaching reason (last 14 days). Also counted in the ICQA GCA's total."><span class="dept-gca-label">GCA's \u2014 Stow <span class="dept-gca-sub">(Target 0 &middot; Coaching to Deliver)</span></span><strong id="ib-gca-value">\u2014</strong></div>
 <table class="metrics-table"><thead><tr><th></th><th>P1</th><th>P2</th><th>P3</th><th>Total</th></tr></thead><tbody>
 <tr class="row-target"><td class="bold">Targets</td><td id="ib-target-p1">\u2014</td><td id="ib-target-p2">\u2014</td><td id="ib-target-p3">\u2014</td><td id="ib-target-total">\u2014</td></tr>
 <tr class="row-sync"><td class="bold">Sync Metrics</td><td id="ib-sync-p1">0</td><td id="ib-sync-p2">0</td><td id="ib-sync-p3">0</td><td id="ib-sync-total">0</td></tr>
 <tr><td>&nbsp;&nbsp;Cases Stowed</td><td id="ib-cases-p1">0</td><td id="ib-cases-p2">0</td><td id="ib-cases-p3">0</td><td id="ib-cases-total">0</td></tr>
 <tr><td>&nbsp;&nbsp;Pallets Stowed</td><td id="ib-pallets-p1">0</td><td id="ib-pallets-p2">0</td><td id="ib-pallets-p3">0</td><td id="ib-pallets-total">0</td></tr>
 <tr><td title="Pallet Transfer In CASE UNIT (cases stowed off pallets)">&nbsp;&nbsp;Pallet Cases Stowed</td><td id="ib-palletcases-p1">0</td><td id="ib-palletcases-p2">0</td><td id="ib-palletcases-p3">0</td><td id="ib-palletcases-total">0</td></tr>
-<tr><td>&nbsp;&nbsp;CTI/PTI per period</td><td id="ib-cti-p1">0</td><td id="ib-cti-p2">0</td><td id="ib-cti-p3">0</td><td id="ib-cti-total">0</td></tr>
-<tr class="row-rate"><td>Stow Rate <span style="margin-left:20px;font-size:11px;background:#e3f2fd;color:#1565c0;padding:2px 8px;border-radius:4px;font-weight:700;">LP Target = <span id="lp-cti-rate-display">\u2014</span></span></td><td id="ib-rate-p1">\u2014</td><td id="ib-rate-p2">\u2014</td><td id="ib-rate-p3">\u2014</td><td id="ib-rate-total">\u2014</td></tr>
+<tr><td${sbGlossTip('CTI')}>&nbsp;&nbsp;CTI/PTI per period</td><td id="ib-cti-p1">0</td><td id="ib-cti-p2">0</td><td id="ib-cti-p3">0</td><td id="ib-cti-total">0</td></tr>
+<tr class="row-rate"><td>Stow Rate <span style="margin-left:20px;font-size:11px;background:#e3f2fd;color:#1565c0;padding:2px 8px;border-radius:4px;font-weight:700;"${sbGlossTip('LP')}>LP Target = <span id="lp-cti-rate-display">\u2014</span></span></td><td id="ib-rate-p1">\u2014</td><td id="ib-rate-p2">\u2014</td><td id="ib-rate-p3">\u2014</td><td id="ib-rate-total">\u2014</td></tr>
 <tr><td>Received Cases</td><td id="ib-rcv-p1">\u2014</td><td id="ib-rcv-p2">\u2014</td><td id="ib-rcv-p3">\u2014</td><td id="ib-rcv-total">\u2014</td></tr>
-<tr><td>RSR (Receive Rate)</td><td id="ib-rsr-p1">\u2014</td><td id="ib-rsr-p2">\u2014</td><td id="ib-rsr-p3">\u2014</td><td id="ib-rsr-total">\u2014</td></tr>
-<tr><td>Density <span style="margin-left:20px;font-size:11px;background:#e3f2fd;color:#1565c0;padding:2px 8px;border-radius:4px;font-weight:700;">LP Target = <span id="lp-ib-density-display">\u2014</span></span></td><td id="ib-density-p1">\u2014</td><td id="ib-density-p2">\u2014</td><td id="ib-density-p3">\u2014</td><td id="ib-density-total">\u2014</td></tr>
+<tr><td${sbGlossTip('RSR')}>RSR (Receive Rate)</td><td id="ib-rsr-p1">\u2014</td><td id="ib-rsr-p2">\u2014</td><td id="ib-rsr-p3">\u2014</td><td id="ib-rsr-total">\u2014</td></tr>
+<tr><td>Density <span style="margin-left:20px;font-size:11px;background:#e3f2fd;color:#1565c0;padding:2px 8px;border-radius:4px;font-weight:700;"${sbGlossTip('LP')}>LP Target = <span id="lp-ib-density-display">\u2014</span></span></td><td id="ib-density-p1">\u2014</td><td id="ib-density-p2">\u2014</td><td id="ib-density-p3">\u2014</td><td id="ib-density-total">\u2014</td></tr>
 <tr><td>Direct Hours</td><td id="ib-dhrs-p1">0</td><td id="ib-dhrs-p2">0</td><td id="ib-dhrs-p3">0</td><td id="ib-dhrs-total">0</td></tr>
 <tr><td>&nbsp;&nbsp;Direct %</td><td id="ib-dpct-p1">\u2014</td><td id="ib-dpct-p2">\u2014</td><td id="ib-dpct-p3">\u2014</td><td id="ib-dpct-total">\u2014</td></tr>
 <tr><td>Indirect Hours</td><td id="ib-ihrs-p1">0</td><td id="ib-ihrs-p2">0</td><td id="ib-ihrs-p3">0</td><td id="ib-ihrs-total">0</td></tr>
 <tr><td>&nbsp;&nbsp;Indirect %</td><td id="ib-ipct-p1">\u2014</td><td id="ib-ipct-p2">\u2014</td><td id="ib-ipct-p3">\u2014</td><td id="ib-ipct-total">\u2014</td></tr>
 <tr class="row-total"><td>Total Hours</td><td id="ib-thrs-p1">0</td><td id="ib-thrs-p2">0</td><td id="ib-thrs-p3">0</td><td id="ib-thrs-total">0</td></tr>
-<tr class="row-cplh"><td class="bold">CPLH <span style="margin-left:20px;font-size:11px;background:#e3f2fd;color:#1565c0;padding:2px 8px;border-radius:4px;font-weight:700;">LP Target = <span id="lp-ib-cplh-display">\u2014</span></span></td><td id="ib-cplh-p1">\u2014</td><td id="ib-cplh-p2">\u2014</td><td id="ib-cplh-p3">\u2014</td><td id="ib-cplh-total">\u2014</td></tr>
-<tr><td>% to LP</td><td id="ib-op-p1">\u2014</td><td id="ib-op-p2">\u2014</td><td id="ib-op-p3">\u2014</td><td id="ib-op-total">\u2014</td></tr>
+<tr class="row-cplh"><td class="bold"${sbGlossTip('CPLH')}>CPLH <span style="margin-left:20px;font-size:11px;background:#e3f2fd;color:#1565c0;padding:2px 8px;border-radius:4px;font-weight:700;"${sbGlossTip('LP')}>LP Target = <span id="lp-ib-cplh-display">\u2014</span></span></td><td id="ib-cplh-p1">\u2014</td><td id="ib-cplh-p2">\u2014</td><td id="ib-cplh-p3">\u2014</td><td id="ib-cplh-total">\u2014</td></tr>
+<tr><td${sbGlossTip('LPPCT')}>% to LP</td><td id="ib-op-p1">\u2014</td><td id="ib-op-p2">\u2014</td><td id="ib-op-p3">\u2014</td><td id="ib-op-total">\u2014</td></tr>
 <tr class="row-fast"><td>Fast Start</td><td id="ib-fast-p1">\u2014</td><td id="ib-fast-p2">\u2014</td><td id="ib-fast-p3">\u2014</td><td></td></tr>
 <tr class="row-fast-note"><td colspan="5" id="fast-start-note" style="display:none;font-size:10px;color:#c62828;padding:2px 0;">\u2014</td></tr>
 <tr class="row-lc"><td colspan="5" id="ib-lc-display" style="font-size:11px;color:#5B6B7A;">Learning Curve Mix: \u2014</td></tr>
 <tr class="row-lc-loss"><td colspan="5" id="ib-lc-loss" style="font-size:12px;color:#5B6B7A;padding:4px 0;">New-Hire LC Loss: \u2014</td></tr>
-</tbody></table></section>
+</tbody></table>
+<div class="dept-defects"><div class="dept-defects-title">Defects (ATLAS) <span${sbGlossTip('DPMO')}>shift-to-date DPMO \u00b7 lower is better</span></div>
+<div class="dept-defects-grid">
+<div><span class="dept-defects-lbl">BIN COLLISION</span><br><strong id="atlas-binc-value">\u2014</strong></div>
+<div><span class="dept-defects-lbl">THRESHOLD</span><br><strong id="atlas-binc-threshold">\u2014</strong></div>
+<div><span class="dept-defects-lbl">BIN COLL COUNT</span><br><strong id="atlas-binc-count">\u2014</strong></div>
+</div></div></section>
 
-<section class="metrics-section ob-section"><div class="section-header"><h2>DA | NTP</h2><span class="fclm-timestamp" id="ob-timestamp">\u2014</span></div>
+<section class="metrics-section ob-section"><div class="section-header"><h2${sbGlossTip('DA')}>DA | NTP</h2><span class="fclm-timestamp" id="ob-timestamp">\u2014</span></div>
+<div class="dept-gca-banner" id="ob-gca-banner" title="Pending Guided Coaching sessions with a PICK coaching reason (last 14 days). Also counted in the ICQA GCA's total."><span class="dept-gca-label">GCA's \u2014 Pick <span class="dept-gca-sub">(Target 0 &middot; Coaching to Deliver)</span></span><strong id="ob-gca-value">\u2014</strong></div>
 <table class="metrics-table"><thead><tr><th></th><th>P1</th><th>P2</th><th>P3</th><th>Total</th></tr></thead><tbody>
 <tr class="row-target"><td class="bold">Targets</td><td id="ob-target-p1">\u2014</td><td id="ob-target-p2">\u2014</td><td id="ob-target-p3">\u2014</td><td id="ob-target-total">\u2014</td></tr>
 <tr class="row-sync"><td class="bold">Sync Metrics</td><td id="ob-sync-p1">0</td><td id="ob-sync-p2">0</td><td id="ob-sync-p3">0</td><td id="ob-sync-total">0</td></tr>
 <tr><td>&nbsp;&nbsp;Pick - Total</td><td id="ob-pick-p1">0</td><td id="ob-pick-p2">0</td><td id="ob-pick-p3">0</td><td id="ob-pick-total">0</td></tr>
 <tr><td>&nbsp;&nbsp;Cases Picked</td><td id="ob-cases-p1">0</td><td id="ob-cases-p2">0</td><td id="ob-cases-p3">0</td><td id="ob-cases-total">0</td></tr>
-<tr class="row-rate"><td>Pick Rate <span style="margin-left:20px;font-size:11px;background:#fff3e0;color:#e65100;padding:2px 8px;border-radius:4px;font-weight:700;">LP Target = <span id="lp-top-rate-display">\u2014</span></span></td><td id="ob-rate-p1">\u2014</td><td id="ob-rate-p2">\u2014</td><td id="ob-rate-p3">\u2014</td><td id="ob-rate-total">\u2014</td></tr>
-<tr><td>Density <span style="margin-left:20px;font-size:11px;background:#fff3e0;color:#e65100;padding:2px 8px;border-radius:4px;font-weight:700;">LP Target = <span id="lp-ob-density-display">\u2014</span></span></td><td id="ob-density-p1">\u2014</td><td id="ob-density-p2">\u2014</td><td id="ob-density-p3">\u2014</td><td id="ob-density-total">\u2014</td></tr>
+<tr class="row-rate"><td>Pick Rate <span style="margin-left:20px;font-size:11px;background:#fff3e0;color:#e65100;padding:2px 8px;border-radius:4px;font-weight:700;"${sbGlossTip('LP')}>LP Target = <span id="lp-top-rate-display">\u2014</span></span></td><td id="ob-rate-p1">\u2014</td><td id="ob-rate-p2">\u2014</td><td id="ob-rate-p3">\u2014</td><td id="ob-rate-total">\u2014</td></tr>
+<tr><td>Density <span style="margin-left:20px;font-size:11px;background:#fff3e0;color:#e65100;padding:2px 8px;border-radius:4px;font-weight:700;"${sbGlossTip('LP')}>LP Target = <span id="lp-ob-density-display">\u2014</span></span></td><td id="ob-density-p1">\u2014</td><td id="ob-density-p2">\u2014</td><td id="ob-density-p3">\u2014</td><td id="ob-density-total">\u2014</td></tr>
 <tr><td>Loaded per Period</td><td id="ob-loadp-p1">0</td><td id="ob-loadp-p2">0</td><td id="ob-loadp-p3">0</td><td id="ob-loadp-total">0</td></tr>
-<tr class="row-rate"><td>TO Fluid Load Rate (JPH)</td><td id="ob-floadrate-p1">\u2014</td><td id="ob-floadrate-p2">\u2014</td><td id="ob-floadrate-p3">\u2014</td><td id="ob-floadrate-total">\u2014</td></tr>
+<tr class="row-rate"><td${sbGlossTip('JPH')}>TO Fluid Load Rate (JPH)</td><td id="ob-floadrate-p1">\u2014</td><td id="ob-floadrate-p2">\u2014</td><td id="ob-floadrate-p3">\u2014</td><td id="ob-floadrate-total">\u2014</td></tr>
 <tr><td>Palletized Cases Loaded</td><td id="ob-palletloaded-p1">0</td><td id="ob-palletloaded-p2">0</td><td id="ob-palletloaded-p3">0</td><td id="ob-palletloaded-total">0</td></tr>
 <tr id="ob-totesloaded-row" style="display:none;"><td>Totes Loaded <span style="font-size:9px;color:#888;">(Fluid + Palletize)</span></td><td id="ob-totesloaded-p1">0</td><td id="ob-totesloaded-p2">0</td><td id="ob-totesloaded-p3">0</td><td id="ob-totesloaded-total">0</td></tr>
 <tr><td>Direct Hours</td><td id="ob-dhrs-p1">0</td><td id="ob-dhrs-p2">0</td><td id="ob-dhrs-p3">0</td><td id="ob-dhrs-total">0</td></tr>
@@ -6645,12 +7842,18 @@ function buildHTML(){return `
 <tr><td>Indirect Hours</td><td id="ob-ihrs-p1">0</td><td id="ob-ihrs-p2">0</td><td id="ob-ihrs-p3">0</td><td id="ob-ihrs-total">0</td></tr>
 <tr><td>&nbsp;&nbsp;Indirect %</td><td id="ob-ipct-p1">\u2014</td><td id="ob-ipct-p2">\u2014</td><td id="ob-ipct-p3">\u2014</td><td id="ob-ipct-total">\u2014</td></tr>
 <tr class="row-total"><td>Total Hours</td><td id="ob-thrs-p1">0</td><td id="ob-thrs-p2">0</td><td id="ob-thrs-p3">0</td><td id="ob-thrs-total">0</td></tr>
-<tr class="row-cplh"><td class="bold">CPLH <span style="margin-left:20px;font-size:11px;background:#fff3e0;color:#e65100;padding:2px 8px;border-radius:4px;font-weight:700;">LP Target = <span id="lp-ob-cplh-display">\u2014</span></span></td><td id="ob-cplh-p1">\u2014</td><td id="ob-cplh-p2">\u2014</td><td id="ob-cplh-p3">\u2014</td><td id="ob-cplh-total">\u2014</td></tr>
-<tr><td>% to LP</td><td id="ob-op-p1">\u2014</td><td id="ob-op-p2">\u2014</td><td id="ob-op-p3">\u2014</td><td id="ob-op-total">\u2014</td></tr>
+<tr class="row-cplh"><td class="bold"${sbGlossTip('CPLH')}>CPLH <span style="margin-left:20px;font-size:11px;background:#fff3e0;color:#e65100;padding:2px 8px;border-radius:4px;font-weight:700;"${sbGlossTip('LP')}>LP Target = <span id="lp-ob-cplh-display">\u2014</span></span></td><td id="ob-cplh-p1">\u2014</td><td id="ob-cplh-p2">\u2014</td><td id="ob-cplh-p3">\u2014</td><td id="ob-cplh-total">\u2014</td></tr>
+<tr><td${sbGlossTip('LPPCT')}>% to LP</td><td id="ob-op-p1">\u2014</td><td id="ob-op-p2">\u2014</td><td id="ob-op-p3">\u2014</td><td id="ob-op-total">\u2014</td></tr>
 <tr class="row-fast"><td>Fast Start</td><td id="ob-fast-p1">\u2014</td><td id="ob-fast-p2">\u2014</td><td id="ob-fast-p3">\u2014</td><td></td></tr>
 <tr class="row-lc"><td colspan="5" id="ob-lc-display" style="font-size:11px;color:#5B6B7A;">Learning Curve Mix: \u2014</td></tr>
 <tr class="row-lc-loss"><td colspan="5" id="ob-lc-loss" style="font-size:12px;color:#5B6B7A;padding:4px 0;">New-Hire LC Loss: \u2014</td></tr>
-</tbody></table></section>
+</tbody></table>
+<div class="dept-defects"><div class="dept-defects-title">Defects (ATLAS) <span${sbGlossTip('DPMO')}>shift-to-date DPMO \u00b7 lower is better</span></div>
+<div class="dept-defects-grid">
+<div><span class="dept-defects-lbl">SHIP FAILED MOVES</span><br><strong id="atlas-shipfm-value">\u2014</strong></div>
+<div><span class="dept-defects-lbl">THRESHOLD</span><br><strong id="atlas-shipfm-threshold">\u2014</strong></div>
+<div><span class="dept-defects-lbl">SHIP FM COUNT</span><br><strong id="atlas-shipfm-count">\u2014</strong></div>
+</div></div></section>
 
 <section class="metrics-section ob-section" id="obntp-section"><div class="section-header"><h2>OB | NTP</h2><span class="meta-text" style="font-size:10px;color:#888;">Pack &amp; Ship</span></div>
 <table class="metrics-table"><thead><tr><th></th><th>P1</th><th>P2</th><th>P3</th><th>Total</th></tr></thead><tbody>
@@ -6658,7 +7861,7 @@ function buildHTML(){return `
 <tr><td>Jobs Shipped</td><td id="obntp-shipped-p1">0</td><td id="obntp-shipped-p2">0</td><td id="obntp-shipped-p3">0</td><td id="obntp-shipped-total">0</td></tr>
 <tr class="row-total"><td>Total Jobs <span style="font-size:9px;color:#888;">(Packed + Shipped)</span></td><td id="obntp-combined-p1">0</td><td id="obntp-combined-p2">0</td><td id="obntp-combined-p3">0</td><td id="obntp-combined-total">0</td></tr>
 <tr><td>Total Hours</td><td id="obntp-hrs-p1">0</td><td id="obntp-hrs-p2">0</td><td id="obntp-hrs-p3">0</td><td id="obntp-hrs-total">0</td></tr>
-<tr class="row-rate"><td>Rate (JPH)</td><td id="obntp-rate-p1">\u2014</td><td id="obntp-rate-p2">\u2014</td><td id="obntp-rate-p3">\u2014</td><td id="obntp-rate-total">\u2014</td></tr>
+<tr class="row-rate"><td${sbGlossTip('JPH')}>Rate (JPH)</td><td id="obntp-rate-p1">\u2014</td><td id="obntp-rate-p2">\u2014</td><td id="obntp-rate-p3">\u2014</td><td id="obntp-rate-total">\u2014</td></tr>
 </tbody></table></section>
 
 <section class="metrics-section sort-section" id="sort-section"><div class="section-header"><h2>SORT | NTP</h2></div>
@@ -6676,12 +7879,12 @@ function buildHTML(){return `
 <tr class="sort-path sort-totes-row" data-sortpath="sortEuro"><td>&nbsp;&nbsp;Euro</td><td id="sort-t-sortEuro-p1">0</td><td id="sort-t-sortEuro-p2">0</td><td id="sort-t-sortEuro-p3">0</td><td id="sort-t-sortEuro-total">0</td></tr>
 <tr class="sort-path sort-totes-row" data-sortpath="sortManual"><td>&nbsp;&nbsp;Manual</td><td id="sort-t-sortManual-p1">0</td><td id="sort-t-sortManual-p2">0</td><td id="sort-t-sortManual-p3">0</td><td id="sort-t-sortManual-total">0</td></tr>
 <tr class="row-total sort-totes-row"><td>Total Totes Wrangled</td><td id="sort-totes-p1">0</td><td id="sort-totes-p2">0</td><td id="sort-totes-p3">0</td><td id="sort-totes-total">0</td></tr>
-<tr class="sort-grp"><td colspan="5">Rate (UPH, by path)</td></tr>
+<tr class="sort-grp"><td colspan="5"${sbGlossTip('UPH')}>Rate (UPH, by path)</td></tr>
 <tr class="sort-path row-rate" data-sortpath="sort20lb"><td>&nbsp;&nbsp;20lb <span class="sort-rate-tgt" id="sort-rate-tgt-sort20lb"></span></td><td id="sort-r-sort20lb-p1">\u2014</td><td id="sort-r-sort20lb-p2">\u2014</td><td id="sort-r-sort20lb-p3">\u2014</td><td id="sort-r-sort20lb-total">\u2014</td></tr>
 <tr class="sort-path row-rate" data-sortpath="sort5lb"><td>&nbsp;&nbsp;5lb <span class="sort-rate-tgt" id="sort-rate-tgt-sort5lb"></span></td><td id="sort-r-sort5lb-p1">\u2014</td><td id="sort-r-sort5lb-p2">\u2014</td><td id="sort-r-sort5lb-p3">\u2014</td><td id="sort-r-sort5lb-total">\u2014</td></tr>
 <tr class="sort-path row-rate" data-sortpath="sortEuro"><td>&nbsp;&nbsp;Euro <span class="sort-rate-tgt" id="sort-rate-tgt-sortEuro"></span></td><td id="sort-r-sortEuro-p1">\u2014</td><td id="sort-r-sortEuro-p2">\u2014</td><td id="sort-r-sortEuro-p3">\u2014</td><td id="sort-r-sortEuro-total">\u2014</td></tr>
 <tr class="sort-path row-rate" data-sortpath="sortManual"><td>&nbsp;&nbsp;Manual <span class="sort-rate-tgt" id="sort-rate-tgt-sortManual"></span></td><td id="sort-r-sortManual-p1">\u2014</td><td id="sort-r-sortManual-p2">\u2014</td><td id="sort-r-sortManual-p3">\u2014</td><td id="sort-r-sortManual-total">\u2014</td></tr>
-<tr class="row-rate row-total"><td>Blended Rate (UPH)</td><td id="sort-rate-p1">\u2014</td><td id="sort-rate-p2">\u2014</td><td id="sort-rate-p3">\u2014</td><td id="sort-rate-total">\u2014</td></tr>
+<tr class="row-rate row-total"><td${sbGlossTip('UPH')}>Blended Rate (UPH)</td><td id="sort-rate-p1">\u2014</td><td id="sort-rate-p2">\u2014</td><td id="sort-rate-p3">\u2014</td><td id="sort-rate-total">\u2014</td></tr>
 <tr class="sort-grp"><td colspan="5">Hours &amp; CPLH</td></tr>
 <tr><td>Direct Hours</td><td id="sort-dhrs-p1">0</td><td id="sort-dhrs-p2">0</td><td id="sort-dhrs-p3">0</td><td id="sort-dhrs-total">0</td></tr>
 <tr><td>Support Hours <span style="font-size:9px;color:#888;">(RC Sort Support)</span></td><td id="sort-shrs-p1">0</td><td id="sort-shrs-p2">0</td><td id="sort-shrs-p3">0</td><td id="sort-shrs-total">0</td></tr>
@@ -6693,8 +7896,8 @@ function buildHTML(){return `
 
 <div class="sync-right">
 <div class="goal-summary-col">
-<div class="goal-card ib-card"><div class="goal-header"><span class="goal-title">Inbound</span><span class="goal-pct" id="sum-ib-pct">\u2014</span></div><div class="goal-progress" id="ib-progress-wrap"><div class="goal-progress-bar green" id="ib-progress-bar" style="width:0%"></div><div class="period-marker" id="ib-marker-p1" data-label="P1" style="left:33%"></div><div class="period-marker" id="ib-marker-p2" data-label="P2" style="left:66%"></div></div><div class="goal-stats"><span>Goal <strong id="sum-stow-goal">\u2014</strong></span><span>Actual <strong id="sum-ib-actual">\u2014</strong></span><span>Remaining <strong id="sum-ib-remaining">\u2014</strong></span></div><div class="goal-stats"><span>\u25B2 <strong id="sum-stow-rate">\u2014</strong> Rate</span><span>\u2713 <strong id="sum-ib-cplh">\u2014</strong> CPLH</span></div><div class="pace-insight" id="ib-pace-insight"></div><div class="callback-insight" id="ib-callback"></div></div>
-<div class="goal-card ob-card"><div class="goal-header"><span class="goal-title">DA</span><span class="goal-pct" id="sum-ob-pct">\u2014</span></div><div class="goal-progress" id="ob-progress-wrap"><div class="goal-progress-bar green" id="ob-progress-bar" style="width:0%"></div><div class="period-marker" id="ob-marker-p1" data-label="P1" style="left:33%"></div><div class="period-marker" id="ob-marker-p2" data-label="P2" style="left:66%"></div></div><div class="goal-stats"><span>Goal <strong id="sum-pick-goal">\u2014</strong></span><span>Actual <strong id="sum-ob-actual">\u2014</strong></span><span>Remaining <strong id="sum-ob-remaining">\u2014</strong></span></div><div class="goal-stats"><span>\u25B2 <strong id="sum-pick-rate">\u2014</strong> Rate</span><span>\u2713 <strong id="sum-ob-cplh">\u2014</strong> CPLH</span></div><div class="pace-insight" id="ob-pace-insight"></div><div class="callback-insight" id="ob-callback"></div></div>
+<div class="goal-card ib-card"><div class="goal-header"><span class="goal-title">Inbound</span><span class="goal-pct" id="sum-ib-pct">\u2014</span></div><div class="goal-progress" id="ib-progress-wrap"><div class="goal-progress-bar green" id="ib-progress-bar" style="width:0%"></div><div class="period-marker" id="ib-marker-p1" data-label="P1" style="left:33%"></div><div class="period-marker" id="ib-marker-p2" data-label="P2" style="left:66%"></div></div><div class="goal-stats"><span>Goal <strong id="sum-stow-goal">\u2014</strong></span><span>Actual <strong id="sum-ib-actual">\u2014</strong></span><span>Remaining <strong id="sum-ib-remaining">\u2014</strong></span></div><div class="goal-stats"><span>\u25B2 <strong id="sum-stow-rate">\u2014</strong> Rate</span><span${sbGlossTip('CPLH')}>\u2713 <strong id="sum-ib-cplh">\u2014</strong> CPLH</span></div><div class="pace-insight" id="ib-pace-insight"></div><div class="callback-insight" id="ib-callback"></div></div>
+<div class="goal-card ob-card"><div class="goal-header"><span class="goal-title"${sbGlossTip('DA')}>DA</span><span class="goal-pct" id="sum-ob-pct">\u2014</span></div><div class="goal-progress" id="ob-progress-wrap"><div class="goal-progress-bar green" id="ob-progress-bar" style="width:0%"></div><div class="period-marker" id="ob-marker-p1" data-label="P1" style="left:33%"></div><div class="period-marker" id="ob-marker-p2" data-label="P2" style="left:66%"></div></div><div class="goal-stats"><span>Goal <strong id="sum-pick-goal">\u2014</strong></span><span>Actual <strong id="sum-ob-actual">\u2014</strong></span><span>Remaining <strong id="sum-ob-remaining">\u2014</strong></span></div><div class="goal-stats"><span>\u25B2 <strong id="sum-pick-rate">\u2014</strong> Rate</span><span${sbGlossTip('CPLH')}>\u2713 <strong id="sum-ob-cplh">\u2014</strong> CPLH</span></div><div class="pace-insight" id="ob-pace-insight"></div><div class="callback-insight" id="ob-callback"></div></div>
 <div class="goal-card sort-card" id="sort-summary-card"><div class="goal-header"><span class="goal-title">Sort</span><span class="goal-pct" id="sum-sort-pct">\u2014</span></div><div class="goal-progress"><div class="goal-progress-bar green" id="sort-progress-bar" style="width:0%"></div></div><div class="goal-stats"><span>Goal <strong id="sum-sort-goal">\u2014</strong></span><span>Actual <strong id="sum-sort-actual">\u2014</strong></span><span>Remaining <strong id="sum-sort-remaining">\u2014</strong></span></div><div class="goal-stats"><span>\u25B2 <strong id="sum-sort-rate">\u2014</strong> Rate</span></div></div>
 </div>
 <div class="icqa-panel" id="icqa-panel" style="background:#fff;border:2px solid #000;border-radius:4px;padding:10px 14px;">
@@ -6703,68 +7906,66 @@ function buildHTML(){return `
 <h3 style="font-size:11px;font-weight:700;margin-bottom:6px;">ICQA</h3>
 <div id="icqa-gca-banner" style="background:#757575;border:2px solid #000;border-radius:4px;padding:10px 14px;margin-bottom:10px;">
 <div style="display:flex;align-items:center;justify-content:space-between;">
-<h3 style="font-size:13px;font-weight:700;color:#fff;margin:0;">GCA's <span style="font-weight:400;font-size:11px;">(Target 0 &middot; Coaching to Deliver)</span></h3>
+<h3 style="font-size:13px;font-weight:700;color:#fff;margin:0;"${sbGlossTip('GCA')}>GCA's <span style="font-weight:400;font-size:11px;">(Target 0 &middot; Coaching to Deliver)</span></h3>
 <strong id="icqa-gca-value" style="font-size:18px;color:#fff;">\u2014</strong>
 </div>
 </div>
-<div style="font-size:10px;font-weight:700;color:#555;margin-bottom:2px;">% to RO <span style="margin-left:8px;font-size:10px;background:#e8f5e9;color:#2e7d32;padding:2px 8px;border-radius:4px;font-weight:700;">RO Target = <span id="icqa-ro-target-display">\u2014</span></span></div>
+<div style="font-size:10px;font-weight:700;color:#555;margin-bottom:2px;"${sbGlossTip('RO')}>% to RO <span style="margin-left:8px;font-size:10px;background:#e8f5e9;color:#2e7d32;padding:2px 8px;border-radius:4px;font-weight:700;">RO Target = <span id="icqa-ro-target-display">\u2014</span></span></div>
 <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:8px;font-size:12px;">
 <div><span style="color:#333;font-size:10px;">SHIFT RO RATE</span><br><strong id="icqa-ro-shift-actual" style="font-size:16px;">\u2014</strong></div>
 <div><span style="color:#333;font-size:10px;">SHIFT % TO RO</span><br><strong id="icqa-ro-shift-pct" style="font-size:16px;">\u2014</strong></div>
 <div><span style="color:#333;font-size:10px;">WEEK RO RATE</span><br><strong id="icqa-ro-week-actual" style="font-size:16px;">\u2014</strong></div>
 <div><span style="color:#333;font-size:10px;">WEEK % TO RO</span><br><strong id="icqa-ro-week-pct" style="font-size:16px;">\u2014</strong></div>
 </div>
-<div style="font-size:10px;font-weight:700;color:#555;margin:8px 0 2px;">DC% <span style="margin-left:8px;font-size:10px;background:#e8f5e9;color:#2e7d32;padding:2px 8px;border-radius:4px;font-weight:700;">DC% Target = <span id="icqa-dc-target-display">\u2014</span></span></div>
+<div style="font-size:10px;font-weight:700;color:#555;margin:8px 0 2px;"${sbGlossTip('DC')}>DC% <span style="margin-left:8px;font-size:10px;background:#e8f5e9;color:#2e7d32;padding:2px 8px;border-radius:4px;font-weight:700;">DC% Target = <span id="icqa-dc-target-display">\u2014</span></span></div>
 <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:8px;font-size:12px;">
 <div><span style="color:#333;font-size:10px;">SHIFT DC%</span><br><strong id="icqa-dc-shift-actual" style="font-size:16px;">\u2014</strong></div>
 <div><span style="color:#333;font-size:10px;">GOAL</span><br><strong id="icqa-dc-shift-pct" style="font-size:16px;">70%</strong></div>
 <div><span style="color:#333;font-size:10px;">WEEK DC%</span><br><strong id="icqa-dc-week-actual" style="font-size:16px;">\u2014</strong></div>
 <div><span style="color:#333;font-size:10px;">GOAL</span><br><strong id="icqa-dc-week-pct" style="font-size:16px;">70%</strong></div>
 </div>
-<div style="font-size:10px;font-weight:700;color:#555;margin:8px 0 2px;">Rates (JPH) <span style="font-weight:400;color:#888;font-size:9px;">shift \u00b7 ICQA Function Rollup</span></div>
+<div style="font-size:10px;font-weight:700;color:#555;margin:8px 0 2px;"${sbGlossTip('JPH')}>Rates (JPH) <span style="font-weight:400;color:#888;font-size:9px;">shift \u00b7 ICQA Function Rollup</span></div>
 <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;font-size:12px;">
-<div><span style="color:#333;font-size:10px;">SBC RATE</span><br><strong id="icqa-sbc-rate" style="font-size:16px;">\u2014</strong></div>
+<div${sbGlossTip('SBCRATE')}><span style="color:#333;font-size:10px;">SBC RATE</span><br><strong id="icqa-sbc-rate" style="font-size:16px;">\u2014</strong></div>
 <div title="CycleCount JPH \u00b7 Other Library Deep"><span style="color:#333;font-size:10px;">CC RATE</span><br><strong id="icqa-cc-rate" style="font-size:16px;">\u2014</strong></div>
-<div><span style="color:#333;font-size:10px;">ANDON RATE</span><br><strong id="icqa-andon-rate" style="font-size:16px;">\u2014</strong></div>
+<div${sbGlossTip('ANDONRATE')}><span style="color:#333;font-size:10px;">ANDON RATE</span><br><strong id="icqa-andon-rate" style="font-size:16px;">\u2014</strong></div>
 <div title="SimpleBinCount Jobs \u00b7 SBC - Library Deep (total shift)"><span style="color:#333;font-size:10px;">SBC VOLUME</span><br><strong id="icqa-sbc-vol" style="font-size:16px;">\u2014</strong></div>
 <div title="CycleCount Jobs \u00b7 Other Library Deep (total shift)"><span style="color:#333;font-size:10px;">CC VOLUME</span><br><strong id="icqa-cc-vol" style="font-size:16px;">\u2014</strong></div>
 <div title="AndonInspection Jobs \u00b7 Andon Bin Chk WAVE (total shift)"><span style="color:#333;font-size:10px;">ANDON VOLUME</span><br><strong id="icqa-andon-vol" style="font-size:16px;">\u2014</strong></div>
 </div>
-<div style="font-size:10px;font-weight:700;color:#555;margin:8px 0 2px;">Defects (ATLAS) <span style="font-weight:400;color:#888;font-size:9px;">shift-to-date DPMO \u00b7 lower is better</span></div>
+<div style="font-size:10px;font-weight:700;color:#555;margin:8px 0 2px;">DIOT (Weekly) <span style="font-weight:400;color:#888;font-size:9px;" id="diot-week-label">PerfectMile \u00b7 SDC Quality \u00b7 lower is better</span></div>
 <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;font-size:12px;">
-<div><span style="color:#333;font-size:10px;">BIN COLLISION</span><br><strong id="atlas-binc-value" style="font-size:16px;">\u2014</strong></div>
-<div><span style="color:#333;font-size:10px;">THRESHOLD</span><br><strong id="atlas-binc-threshold" style="font-size:16px;">\u2014</strong></div>
-<div><span style="color:#333;font-size:10px;">BIN COLL COUNT</span><br><strong id="atlas-binc-count" style="font-size:16px;">\u2014</strong></div>
-<div><span style="color:#333;font-size:10px;">SHIP FAILED MOVES</span><br><strong id="atlas-shipfm-value" style="font-size:16px;">\u2014</strong></div>
-<div><span style="color:#333;font-size:10px;">THRESHOLD</span><br><strong id="atlas-shipfm-threshold" style="font-size:16px;">\u2014</strong></div>
-<div><span style="color:#333;font-size:10px;">SHIP FM COUNT</span><br><strong id="atlas-shipfm-count" style="font-size:16px;">\u2014</strong></div>
+<div><span style="color:#333;font-size:10px;">DIOT</span><br><strong id="diot-value" style="font-size:16px;">\u2014</strong></div>
+<div><span style="color:#333;font-size:10px;">THRESHOLD</span><br><strong id="diot-target" style="font-size:16px;">\u2014</strong></div>
+<div><span style="color:#333;font-size:10px;">OVER / UNDER</span><br><strong id="diot-delta" style="font-size:16px;">\u2014</strong></div>
 </div>
+<div id="diot-note" style="font-size:10px;color:#888;margin-top:4px;">\u2014</div>
 <div id="atlas-session-note" style="display:none;font-size:10px;color:#c62828;margin-top:4px;">\u26A0\uFE0F ATLAS DPMO session expired \u2014 <a href="https://atlas.qubit.amazon.dev/defect-dashboard" target="_blank" style="color:#1565c0;text-decoration:underline;font-weight:700;">open ATLAS</a> to sign in, then click Get Data.</div>
 <div id="os-session-note" style="display:none;font-size:10px;color:#c62828;margin-top:2px;">\u26A0\uFE0F Counts unavailable \u2014 <a href="https://moc.prod.atlas-opensearch.qubit.amazon.dev/_dashboards/app/dashboards?security_tenant=global" target="_blank" style="color:#1565c0;text-decoration:underline;font-weight:700;">open OpenSearch</a> to sign in, then click Get Data.</div>
 <div style="text-align:right;font-size:9px;color:#888;margin-top:6px;" id="icqa-gca-updated">\u2014</div>
 </div>
 <div class="site-cplh-panel" id="site-cplh-panel" style="background:#fff;border:2px solid #000;border-radius:4px;padding:10px 14px;margin-top:6px;">
-<h3 style="font-size:11px;font-weight:700;margin-bottom:6px;">Site CPLH <span style="margin-left:16px;font-size:11px;background:#e8f5e9;color:#2e7d32;padding:2px 8px;border-radius:4px;font-weight:700;">LP Target = <span id="lp-site-cplh-display">\u2014</span></span></h3>
+<h3 style="font-size:11px;font-weight:700;margin-bottom:6px;">Site CPLH <span style="margin-left:16px;font-size:11px;background:#e8f5e9;color:#2e7d32;padding:2px 8px;border-radius:4px;font-weight:700;"${sbGlossTip('LP')}>LP Target = <span id="lp-site-cplh-display">\u2014</span></span><span class="sb-asof-panel sb-nosnip" id="site-cplh-asof"></span></h3>
 <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:8px;font-size:12px;">
-<div><span style="color:#333;font-size:10px;">SITE CPLH</span><br><strong id="site-cplh-value" style="font-size:16px;">\u2014</strong></div>
-<div><span style="color:#333;font-size:10px;">% TO LP</span><br><strong id="site-cplh-lp-pct" style="font-size:16px;">\u2014</strong></div>
+<div><span style="color:#333;font-size:10px;"${sbGlossTip('CPLH')}>SITE CPLH</span><br><strong id="site-cplh-value" style="font-size:16px;">\u2014</strong></div>
+<div><span style="color:#333;font-size:10px;"${sbGlossTip('LPPCT')}>% TO LP</span><br><strong id="site-cplh-lp-pct" style="font-size:16px;">\u2014</strong></div>
 <div><span style="color:#333;font-size:10px;">THROUGHPUT VOL</span><br><strong id="site-throughput-vol">\u2014</strong></div>
 <div><span style="color:#333;font-size:10px;">THROUGHPUT HRS</span><br><strong id="site-throughput-hrs">\u2014</strong></div>
 </div>
 </div>
 <div id="tot-panel" style="background:#c62828;border:2px solid #000;border-radius:4px;padding:10px 14px;margin-top:6px;">
 <div style="display:flex;align-items:center;justify-content:space-between;">
-<h3 style="font-size:13px;font-weight:700;color:#fff;margin:0;">TOT</h3>
+<h3 style="font-size:13px;font-weight:700;color:#fff;margin:0;"${sbGlossTip('TOT')}>TOT</h3>
 <strong id="tot-value" style="font-size:18px;color:#fff;">\u2014</strong>
 </div>
 </div>
 <div id="vret-panel" style="background:#fff;border:2px solid #000;border-radius:4px;border-left:4px solid #e65100;padding:10px 14px;margin-top:6px;">
-<h3 style="font-size:11px;font-weight:700;margin-bottom:6px;">VRETs (Weekly Pack \u2013 Units) <span style="margin-left:8px;font-size:10px;background:#fff3e0;color:#e65100;padding:2px 8px;border-radius:4px;font-weight:700;">see VRETs tab</span></h3>
+<h3 style="font-size:11px;font-weight:700;margin-bottom:6px;">VRETs (Weekly Pack \u2013 Units) <span style="margin-left:8px;font-size:10px;background:#fff3e0;color:#e65100;padding:2px 8px;border-radius:4px;font-weight:700;">see VRETs tab</span><span class="sb-asof-panel sb-nosnip" id="sync-vret-asof"></span></h3>
 <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:8px;font-size:12px;">
-<div><span style="color:#333;font-size:10px;">PACK WTD</span><br><strong id="sync-vret-wtd" style="font-size:16px;">\u2014</strong></div>
-<div><span style="color:#333;font-size:10px;">WEEK GOAL</span><br><strong id="sync-vret-goal" style="font-size:16px;">\u2014</strong></div>
-<div><span style="color:#333;font-size:10px;">% TO GOAL</span><br><strong id="sync-vret-pct" style="font-size:16px;">\u2014</strong></div>
-<div><span style="color:#333;font-size:10px;">DELTA</span><br><strong id="sync-vret-delta" style="font-size:16px;">\u2014</strong></div>
+<div><span style="color:#333;font-size:10px;"${sbGlossTip('VRETWTD')}>PACK WTD</span><br><strong id="sync-vret-wtd" style="font-size:16px;">\u2014</strong></div>
+<div><span style="color:#333;font-size:10px;"${sbGlossTip('VRETGOAL')}>WEEK GOAL</span><br><strong id="sync-vret-goal" style="font-size:16px;">\u2014</strong></div>
+<div><span style="color:#333;font-size:10px;"${sbGlossTip('VRETPCT')}>% TO GOAL</span><br><strong id="sync-vret-pct" style="font-size:16px;">\u2014</strong></div>
+<div><span style="color:#333;font-size:10px;"${sbGlossTip('VRETDELTA')}>DELTA</span><br><strong id="sync-vret-delta" style="font-size:16px;">\u2014</strong></div>
 </div>
 <div class="vrets-bar" style="margin-top:6px;"><div id="sync-vret-bar" style="width:0%;"></div></div>
 <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:12px;margin-top:8px;">
@@ -6773,7 +7974,7 @@ function buildHTML(){return `
 </div>
 </div>
 <div id="bb-24hr-panel" style="background:#fff;border:2px solid #000;border-radius:4px;padding:10px 14px;margin-top:6px;">
-<h3 style="font-size:11px;font-weight:700;margin-bottom:8px;">24 Hour Goal Tracker</h3>
+<h3 style="font-size:11px;font-weight:700;margin-bottom:8px;">24 Hour Goal Tracker<span class="sb-asof-panel sb-nosnip" id="bb24-asof"></span></h3>
 <div style="margin-bottom:8px;">
 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
 <span style="font-size:11px;font-weight:600;color:#1565c0;">INBOUND</span>
@@ -6854,6 +8055,14 @@ function buildHTML(){return `
 <div id="vrets-content"></div>
 </div></main>
 
+<main id="tab-history" class="tab-content"><div class="vrets-container">
+<div class="section-header"><h2 id="hist-title">Week-to-Date History</h2>
+<button id="btn-fetch-history" class="btn btn-primary" title="Loads every shift from this week's Sunday to now, Days and Nights (up to 14 shifts). Runs only when you click.">\u25B6 Fetch History</button>
+<span style="display:inline-flex;gap:0;"><button id="btn-hist-week-current" class="btn btn-small day-toggle active" style="border-radius:4px 0 0 4px;" title="Sunday to now (default)">Current Week</button><button id="btn-hist-week-prior" class="btn btn-small day-toggle" style="border-radius:0 4px 4px 0;" title="Last week, Sunday to Saturday. Not saved; fetched each time.">Prior Week</button></span>
+<span id="hist-status" class="meta-text"></span></div>
+<div id="hist-content"></div>
+</div></main>
+
 <main id="tab-support" class="tab-content"><div class="support-grid">
 <div class="support-card safety"><h2>Safety</h2><table class="support-table"><thead><tr><th>Metric</th><th>Target</th><th>Actual</th><th>Q1</th><th>Q2</th><th>Q3</th></tr></thead><tbody>
 <tr><td>Injury</td><td><span class="fixed-target">0</span></td><td><input type="text" class="support-input" id="sf-injury-a"></td><td><input type="text" class="support-input" id="sf-injury-q1"></td><td><input type="text" class="support-input" id="sf-injury-q2"></td><td><input type="text" class="support-input" id="sf-injury-q3"></td></tr>
@@ -6894,7 +8103,7 @@ function buildHTML(){return `
 </tbody></table>
 <div class="sched-actions"><button type="button" id="btn-reset-ns" class="btn btn-small" title="Delete the custom Night schedule for this site and use the built-in site default (and any automatic night schedule, e.g. AVP8 RT)">Reset to site default</button></div>
 <p class="settings-note">A saved Night schedule is used for every night at this site and takes priority over automatic night schedules (e.g. AVP8 RT Thu/Fri/Sat). Night windows may cross midnight (e.g. Full 18:00 &rarr; 06:00).</p></div>
-<div class="settings-card"><h2>Config</h2><div class="setting-row"><label>Schedule Type</label><select id="settings-sched-type" class="select-input"><option value="3P">3P</option><option value="4Q">4Q</option></select></div>
+<div class="settings-card"><h2>Config</h2><div class="setting-row"><label>Schedule Type</label><select id="settings-sched-type" class="select-input"><option value="3P">3P</option><option value="4Q">4Q</option></select></div><div class="setting-row"><label for="settings-density">Display density</label><select id="settings-density" class="select-input" title="Applies right away and is saved in this browser. Compact reduces padding in tables and panels on every tab except EOS Wash."><option value="">Comfortable (default)</option><option value="compact">Compact</option></select></div>
 <button id="btn-save-settings" class="btn btn-primary">\uD83D\uDCBE Save Settings</button><p id="settings-sched-note" class="settings-note" role="status" aria-live="polite"></p><p class="settings-note">Saved to browser localStorage. Shift schedules are saved per site.</p></div>
 <div class="settings-card"><h2>Slack Webhooks (local only)</h2>
 <p class="settings-note" style="margin-top:0;">Paste the Slack workflow trigger URLs once. Stored ONLY in this browser (never in the script file), so they aren't exposed if the code is shared or pushed to GitHub. Leave blank to disable Slack posts.</p>
@@ -7131,6 +8340,18 @@ function buildCSS2(){return `
 /* SYNC Actions is the primary panel: thicker accent, tinted header bar, raised shadow. */
 .metrics-section.actions-section{border:2px solid #146EB4;border-left:6px solid #146EB4;box-shadow:0 2px 10px rgba(20,110,180,0.18);}
 .metrics-section.actions-section .section-header{background:#146EB4;margin:-14px -18px 10px -18px;padding:9px 16px;border-radius:2px 2px 0 0;}
+/* Department GCA bar (Stow -> INBOUND | NTP, Pick -> DA | NTP), right under the section header. Grey = not loaded, green = 0, red = >0 (set by renderDeptGca). */
+.dept-gca-banner{display:flex;align-items:center;justify-content:space-between;background:#757575;color:#fff;border:2px solid #000;border-radius:4px;padding:6px 12px;margin:0 0 8px 0;}
+.dept-gca-banner .dept-gca-label{font-size:12px;font-weight:700;}
+.dept-gca-banner .dept-gca-sub{font-weight:400;font-size:10px;opacity:.9;}
+.dept-gca-banner strong{font-size:16px;color:#fff;}
+/* Department defect block (Bin Collision under INBOUND, Ship Failed Moves under DA), below the table. */
+.dept-defects{margin-top:10px;padding-top:8px;border-top:1px solid #ddd;}
+.dept-defects-title{font-size:10px;font-weight:700;color:#555;margin-bottom:2px;}
+.dept-defects-title span{font-weight:400;color:#888;font-size:9px;}
+.dept-defects-grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;font-size:12px;}
+.dept-defects-lbl{color:#333;font-size:10px;}
+.dept-defects-grid strong{font-size:16px;}
 .metrics-section.actions-section .section-header h2{color:#fff;font-size:15px;}
 #action-required-banner{margin:0 0 10px 0;padding:9px 14px;border-radius:5px;font-weight:700;font-size:13px;display:flex;align-items:center;gap:8px;}
 #action-required-banner.ar-alert{background:#fdecea;border:1px solid #c62828;color:#8e1a1a;}
@@ -7370,6 +8591,19 @@ function buildCSS2(){return `
 #sb-root.dark-mode .vrets-kpi,#sb-root.dark-mode .vrets-section{background:#0f3460!important;border-color:#444!important;color:#e0e0e0!important;}
 #sb-root.dark-mode .vrets-kpi .k-label,#sb-root.dark-mode .vrets-kpi .k-sub,#sb-root.dark-mode .vrets-section h3{color:#e0e0e0!important;}
 #sb-root.dark-mode .vrets-section .metrics-table th,#sb-root.dark-mode .vrets-section .metrics-table td{color:#e0e0e0!important;border-color:#444!important;}
+/* VRETs Claw-Back Simulator (15.68.2) */
+.sb-clawsim>summary{cursor:pointer;font-size:13px;font-weight:700;}
+.sb-clawsim[open]>summary{margin-bottom:8px;}
+.sb-cs-note{font-size:11px;color:#555;margin:4px 0;}
+.sb-cs table{margin:6px 0;}
+.sb-cs .metrics-table td:first-child{text-align:left;}
+.sb-cs-out td:last-child{font-weight:700;}
+.sb-cs-input{width:100px;padding:3px 5px;background:#ffffcc;border:1px solid #000;color:#000;border-radius:3px;font-size:12px;text-align:right;font-weight:700;}
+.sb-cs-input.sb-cs-invalid{border-color:#c62828;background:#ffebee;}
+.sb-cs-btns{display:flex;gap:8px;justify-content:flex-end;margin-top:8px;}
+#sb-root.dark-mode .sb-cs-input{background:#1a1a2e!important;color:#e0e0e0!important;border-color:#555!important;}
+#sb-root.dark-mode .sb-cs-input.sb-cs-invalid{border-color:#ff5252!important;background:#4a1020!important;}
+#sb-root.dark-mode .sb-cs-note{color:#e0e0e0!important;}
 /* Compact VRETs panel (Sync tab) dark-mode: readable badge + darker progress track */
 #sb-root.dark-mode #vret-panel h3 span{background:#5a3a00!important;color:#ffcc80!important;}
 #sb-root.dark-mode .vrets-bar{background:#2a2a45!important;}
@@ -7407,6 +8641,8 @@ function buildCSS2(){return `
 #sb-root.dark-mode .sb-icqa-bad{color:#ff8a80!important;}
 #sb-root.dark-mode .sb-icqa-pill{background:#1b3d24!important;border-color:#69f0ae!important;color:#b9f6ca!important;}
 #sb-root.dark-mode .sb-icqa-note{background:#3a2e00!important;border-color:#ffb300!important;color:#ffe082!important;}
+#sb-root.dark-mode .dept-defects{border-top-color:#444;}
+#sb-root.dark-mode .dept-defects-title,#sb-root.dark-mode .dept-defects-lbl{color:#b0bec5;}
 /* Dark Mode */
 #sb-root.dark-mode{background:radial-gradient(1200px 600px at 20% -10%,#243a66 0%,#1a1a2e 55%,#15152a 100%)!important;background-attachment:fixed!important;color:#e0e0e0!important;}
 #sb-root.dark-mode .topnav{background:#16213e!important;border-color:#333!important;}
@@ -7508,6 +8744,157 @@ function buildCSS2(){return `
 #sb-root.dark-mode .eos-ib-section{border-color:#1565c0!important;}
 #sb-root.dark-mode .eos-da-section{border-color:#e65100!important;}
 #sb-root.dark-mode .eos-support-section{border-color:#9c27b0!important;}
+/* (15.68.0) QOL-OVERLAY: overlays and toasts are appended to document.body outside #sb-root, so the
+   #sb-root base and dark rules do not reach them. Values copied from the board's own rules. */
+.sb-ov-backdrop{position:fixed;inset:0;z-index:1000000;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;}
+.sb-ov-panel{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:13px;line-height:1.4;
+  background:#fff;color:#000;border:2px solid #000;border-radius:4px;width:min(560px,96vw);max-height:90vh;overflow:auto;padding:12px 14px;}
+.sb-ov-panel .pct-good{color:#2e7d32;} .sb-ov-panel .pct-warn{color:#e65100;} .sb-ov-panel .pct-bad{color:#c62828;}
+.sb-ov-panel .metrics-table{border-collapse:collapse;width:100%;} .sb-ov-panel .metrics-table th,.sb-ov-panel .metrics-table td{border:1px solid #ccc;padding:3px 6px;}
+.sb-ov-panel input,.sb-ov-panel select{font:inherit;color:#000;background:#fff;border:1px solid #999;}
+.sb-ov-backdrop.dark-mode .sb-ov-panel{background:#0f3460;color:#e0e0e0;border-color:#e0e0e0;}
+.sb-ov-backdrop.dark-mode .pct-good{color:#69f0ae;} .sb-ov-backdrop.dark-mode .pct-warn{color:#ffd740;} .sb-ov-backdrop.dark-mode .pct-bad{color:#ff5252;}
+.sb-ov-backdrop.dark-mode .btn{color:#000;}
+.sb-ov-backdrop.dark-mode .btn-primary{color:#fff;}
+.sb-ov-backdrop.dark-mode .metrics-table th,.sb-ov-backdrop.dark-mode .metrics-table td{border-color:#4a5a80;color:#e0e0e0;}
+.sb-ov-backdrop.dark-mode input,.sb-ov-backdrop.dark-mode select{background:#1a1a2e;color:#e0e0e0;border-color:#4a5a80;}
+.sb-ov-panel :focus-visible{outline:2px solid #1565c0;outline-offset:1px;}
+.sb-ov-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;}
+.sb-ov-title{font-weight:700;font-size:14px;}
+.sb-toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:1000001;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:13px;line-height:1.4;
+  background:#fff;color:#000;border:2px solid #000;border-radius:4px;padding:6px 12px;max-width:90vw;}
+.sb-toast.dark-mode{background:#0f3460;color:#e0e0e0;border-color:#e0e0e0;}
+/* Labor Planner (15.68.1) */
+.btn.sb-mini-btn{padding:0 6px;font-size:10px;line-height:16px;margin-left:6px;text-transform:none;vertical-align:middle;}
+.sb-pl-row{display:flex;flex-wrap:wrap;gap:6px 12px;margin-bottom:6px;}
+.sb-pl-ctx,.sb-pl-notes div{font-size:12px;margin:3px 0;}
+.sb-pl table{margin:6px 0;}
+.sb-pl-in input[type=number]{width:90px;} .sb-pl-in input[type=range]{width:140px;vertical-align:middle;margin-right:6px;}
+.sb-pl-out td:last-child{font-weight:700;}
+.sb-pl-tag{font-size:10px;font-weight:600;border:1px solid currentColor;border-radius:3px;padding:0 3px;margin-left:4px;}
+.sb-pl-btns{display:flex;gap:8px;justify-content:flex-end;margin-top:8px;}
+.sb-ov-panel input.sb-pl-invalid{border-color:#c62828;background:#ffebee;}
+.sb-ov-backdrop.dark-mode input.sb-pl-invalid{border-color:#ff5252;background:#4a1020;}
+/* (15.68.5) VISUAL-POLISH V1: Hourly current hour + sparklines. Scoped to #tab-hourly (EOS Wash untouched).
+   Current hour is green like the Sync timeline .current-hour. Tints are inset box-shadows so the inline
+   performance fills stay; no border shorthand is used. */
+#tab-hourly .flow-table tr.sb-hr-now td{box-shadow:inset 0 -2px 0 #2e7d32,inset 0 0 0 9999px rgba(46,125,50,.10);}
+#tab-hourly .sort-hourly .metrics-table td.sb-hr-now-col{box-shadow:inset 0 0 0 9999px rgba(46,125,50,.10);}
+#tab-hourly .sort-hourly .metrics-table th.sb-hr-now-col{box-shadow:inset 0 -2px 0 #2e7d32,inset 0 0 0 9999px rgba(46,125,50,.10);}
+#sb-root.dark-mode #tab-hourly .flow-table tr.sb-hr-now td{box-shadow:inset 0 -2px 0 #69f0ae,inset 0 0 0 9999px rgba(105,240,174,.12);}
+#sb-root.dark-mode #tab-hourly .sort-hourly .metrics-table td.sb-hr-now-col{box-shadow:inset 0 0 0 9999px rgba(105,240,174,.12);}
+#sb-root.dark-mode #tab-hourly .sort-hourly .metrics-table th.sb-hr-now-col{box-shadow:inset 0 -2px 0 #69f0ae,inset 0 0 0 9999px rgba(105,240,174,.12);}
+#sb-root #tab-hourly .sb-hr-nowtag{display:inline-block;margin-left:6px;padding:0 5px;border-radius:8px;font-size:9.5px;font-weight:700;line-height:14px;letter-spacing:.3px;vertical-align:1px;background:#2e7d32!important;color:#fff!important;}
+#sb-root.dark-mode #tab-hourly .sb-hr-nowtag{background:#69f0ae!important;color:#0f3460!important;}
+#tab-hourly .hourly-section h3.sb-spark-host{position:relative;}
+#tab-hourly .sb-spark{position:absolute;right:0;top:50%;transform:translateY(-50%);display:flex;gap:14px;align-items:center;font-size:11px;font-weight:600;white-space:nowrap;}
+#tab-hourly .sb-spark-item{display:inline-flex;align-items:center;gap:5px;}
+#tab-hourly .sb-spark-lbl{opacity:.7;}
+#tab-hourly .sb-spark svg{display:block;}
+#tab-hourly .sb-spark-val{min-width:38px;font-variant-numeric:tabular-nums;}
+/* (15.68.6) VISUAL-POLISH V2: controls and focus. Scoped to .topnav and the named non-EOS tabs, so
+   nothing inside #tab-eoswash (or the EOS email capture) is matched. Heights and outlines only: colors,
+   active states and the dark-mode !important rules are unchanged. No border shorthand is used. */
+/* Uniform top-nav control height (tabs, buttons, selects), repeated for both width breakpoints. */
+.topnav .nav-tab,.topnav .btn,.topnav .select-input{box-sizing:border-box;min-height:28px;}
+@media(max-width:1500px){.topnav .nav-tab,.topnav .btn,.topnav .select-input{min-height:25px;}}
+@media(max-width:1250px){.topnav .nav-tab,.topnav .btn,.topnav .select-input{min-height:21px;}}
+/* View toggle radius. The Shift Plan Targets / Current / Prior group keeps its inline joined-segment
+   radii (inline style wins), so this only rounds a day-toggle that has no inline radius. */
+.targets-panel .day-toggle{border-radius:4px;}
+/* Keyboard focus ring, same value as the overlay (.sb-ov-panel :focus-visible). Mouse clicks show none. */
+#sb-root .topnav :is(.nav-tab,.btn,.select-input):focus-visible,
+#sb-root :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) :is(button,.btn,.day-toggle,input,select,textarea,summary):focus-visible{outline:2px solid #1565c0;outline-offset:1px;}
+#sb-root.dark-mode .topnav :is(.nav-tab,.btn,.select-input):focus-visible,
+#sb-root.dark-mode :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) :is(button,.btn,.day-toggle,input,select,textarea,summary):focus-visible{outline-color:#64b5f6;}
+/* Overlay host (Labor Planner and later dialogs): 6px radius to match the V3 panel radius; dark focus ring. */
+.sb-ov-panel{border-radius:6px;}
+.sb-ov-backdrop.dark-mode .sb-ov-panel :focus-visible{outline-color:#64b5f6;}
+/* (15.68.7) VISUAL-POLISH V3: panels, typography, tables. CSS only. Every rule is scoped to the named
+   non-EOS tabs, so nothing inside #tab-eoswash (or the EOS email capture) is matched. Borders use the
+   top/right/bottom-color longhands only (never border or border-color); border-left is changed only as
+   border-left-color on panels with no department accent. Border colors are light mode only, so the dark
+   block's !important longhands (#444) are unchanged. */
+/* Softer panel borders (light): #000 -> slate #5b6675. .actions-section keeps its blue border. */
+#sb-root:not(.dark-mode) :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) :is(.metrics-section:not(.actions-section),.goal-card,.targets-panel,.hourly-section,.settings-card,.faststart-section,.vrets-section,.vrets-kpi,.sb-icqa-section,.sb-icqa-card,.chart-card,.support-card){border-top-color:#5b6675;border-right-color:#5b6675;border-bottom-color:#5b6675;}
+#sb-root:not(.dark-mode) :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) :is(.targets-panel,.settings-card,.vrets-kpi,.sb-icqa-card,.chart-card){border-left-color:#5b6675;}
+/* Inline-styled panels (border:2px solid #000 in the markup) need !important longhands to win. */
+#sb-root:not(.dark-mode) #tab-hourly .sos-bar,#sb-root:not(.dark-mode) #tab-sync :is(#icqa-panel,#site-cplh-panel,#bb-24hr-panel,#vret-panel){border-top-color:#5b6675!important;border-right-color:#5b6675!important;border-bottom-color:#5b6675!important;}
+#sb-root:not(.dark-mode) #tab-hourly .sos-bar,#sb-root:not(.dark-mode) #tab-sync :is(#icqa-panel,#site-cplh-panel,#bb-24hr-panel){border-left-color:#5b6675!important;}
+/* One panel radius (6px) in both themes. */
+#sb-root :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) :is(.metrics-section,.goal-card,.targets-panel,.hourly-section,.settings-card,.faststart-section,.vrets-section,.vrets-kpi,.sb-icqa-section,.sb-icqa-card,.chart-card,.support-card){border-radius:6px;}
+#sb-root #tab-hourly .sos-bar,#sb-root #tab-sync :is(#icqa-panel,#site-cplh-panel,#bb-24hr-panel,#vret-panel){border-radius:6px!important;}
+/* Panel headings: 13px / 700 / 8px bottom margin, like .hourly-section h3 (dark colors already apply). */
+#sb-root :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) :is(.settings-card,.support-card) h2,#sb-root :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) .chart-card h3{font-size:13px;font-weight:700;margin-bottom:8px;}
+/* Tabular numerals on table cells and KPI values. Alignment is unchanged (metrics tables stay centered). */
+#sb-root :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) :is(td,.goal-pct,.goal-value,.k-val,.fs-metric-val){font-variant-numeric:tabular-nums;}
+/* Row hover: inset shadow tint, so inline green/amber/red fills stay. The Hourly current-hour row/column
+   keeps its own green shadow. */
+#sb-root :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) tbody tr:not(.sb-hr-now):not(.day-gap):hover td:not(.sb-hr-now-col){box-shadow:inset 0 0 0 9999px rgba(21,101,192,.06);}
+#sb-root.dark-mode :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) tbody tr:not(.sb-hr-now):not(.day-gap):hover td:not(.sb-hr-now-col){box-shadow:inset 0 0 0 9999px rgba(255,255,255,.06);}
+/* Sticky headers on the long Fast Start associate tables only, just below the sticky top nav
+   (42px; 40px at the 1500/1250 breakpoints). z-index stays under .topnav (100). */
+#sb-root #tab-faststart .fs-detail-table th{position:sticky;top:42px;z-index:2;}
+@media(max-width:1500px){#sb-root #tab-faststart .fs-detail-table th{top:40px;}}
+/* (15.68.8) VISUAL-POLISH V4: "as of" times in the Sync right-column panel headings. Sync tab only, hidden in Snip (.sb-nosnip). */
+#sb-root #tab-sync .sb-asof-panel{font-weight:400;font-size:9px;color:#888;margin-left:8px;}
+#sb-root.dark-mode #tab-sync .sb-asof-panel{color:#aaa!important;}
+/* (15.68.10) VISUAL-POLISH V6: optional Compact density (Settings > Config > Display density). Off by default
+   (Comfortable = the existing padding). Padding only, non-EOS tabs only; #tab-eoswash is never matched.
+   The Actions banner keeps its padding because its header uses matching negative margins. */
+#sb-root.sb-density-compact :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history).active{padding:6px 10px;}
+#sb-root.sb-density-compact :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) .metrics-section:not(.actions-section){padding:8px 12px 10px 12px;}
+#sb-root.sb-density-compact :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) .goal-card{padding:6px 10px;}
+#sb-root.sb-density-compact :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) .targets-panel{padding:5px 8px;}
+#sb-root.sb-density-compact :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) :is(.hourly-section,.faststart-section,.vrets-section,.sb-icqa-section){padding:8px 10px;}
+#sb-root.sb-density-compact :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) :is(.settings-card,.support-card){padding:10px;}
+#sb-root.sb-density-compact :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) .chart-card{padding:6px;}
+#sb-root.sb-density-compact :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) :is(.vrets-kpi,.sb-icqa-card,.fs-card){padding:8px 10px;}
+#sb-root.sb-density-compact :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) :is(#icqa-panel,#site-cplh-panel,#bb-24hr-panel,#vret-panel,#tot-panel){padding:6px 10px!important;}
+#sb-root.sb-density-compact :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) .sos-bar{padding:5px 10px!important;}
+#sb-root.sb-density-compact :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) .metrics-table th{padding-top:3px;padding-bottom:3px;}
+#sb-root.sb-density-compact :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) .metrics-table td{padding-top:2px;padding-bottom:2px;}
+#sb-root.sb-density-compact :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) :is(.vrets-section,.sb-icqa-section) .metrics-table :is(td,th){padding-top:4px;padding-bottom:4px;}
+#sb-root.sb-density-compact :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) .flow-table :is(th,td){padding:5px 8px;}
+#sb-root.sb-density-compact :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) :is(.dept-table,.day-table) th{padding-top:4px;padding-bottom:4px;}
+#sb-root.sb-density-compact :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) :is(.dept-table td,.day-table tr:not(.day-gap) td){padding-top:4px;padding-bottom:4px;}
+#sb-root.sb-density-compact :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) .fs-detail-table :is(th,td){padding-top:4px;padding-bottom:4px;}
+/* (15.68.11) HISTORY TAB: week-to-date table. Own table class because clearBoard() blanks every
+   .metrics-table cell on site/shift change. Light and dark mode; Compact density; EOS Wash untouched. */
+#tab-history .sb-hist-wrap{overflow-x:auto;}
+#tab-history .sb-hist-table{width:100%;border-collapse:collapse;font-size:12px;}
+#tab-history .sb-hist-table th{text-align:center;padding:5px 8px;border-bottom:2px solid #000;color:#000;font-weight:700;font-size:11px;border-right:1px solid #ccc;white-space:nowrap;line-height:1.3;vertical-align:bottom;}
+#tab-history .sb-hist-table td{padding:4px 8px;text-align:center;border-bottom:1px solid #ccc;border-right:1px solid #ccc;white-space:nowrap;}
+#tab-history .sb-hist-table :is(th,td):first-child{text-align:left;}
+#tab-history .sb-hist-table :is(th,td):last-child{border-right:none;}
+#tab-history .sb-hist-table td.sb-hist-na{color:#888;}
+#tab-history .sb-hist-table .sb-hist-wtd{font-weight:700;background:#e3f2fd;border-left:2px solid #1565c0;}
+#tab-history .sb-hist-table .sb-hist-live-col{box-shadow:inset 0 0 0 9999px rgba(46,125,50,.10);}
+#tab-history .sb-hist-live{display:inline-block;margin-top:2px;padding:0 5px;border-radius:3px;background:#2e7d32;color:#fff;font-size:9px;font-weight:700;letter-spacing:.3px;text-transform:uppercase;}
+#tab-history .sb-hist-ns{font-weight:400;font-size:9px;color:#888;}
+#tab-history .sb-hist-note{font-size:11px;color:#555;}
+#sb-root.dark-mode #tab-history .sb-hist-table :is(th,td){color:#e0e0e0!important;border-color:#444!important;}
+#sb-root.dark-mode #tab-history .sb-hist-table td.sb-hist-na,#sb-root.dark-mode #tab-history .sb-hist-ns{color:#999!important;}
+#sb-root.dark-mode #tab-history .sb-hist-table .sb-hist-wtd{background:#16263a;border-left-color:#64b5f6!important;}
+#sb-root.dark-mode #tab-history .sb-hist-table .sb-hist-live-col{box-shadow:inset 0 0 0 9999px rgba(105,240,174,.12);}
+#sb-root.dark-mode #tab-history .sb-hist-live{background:#1b8a4a;color:#fff!important;}
+#sb-root.dark-mode #tab-history .sb-hist-note{color:#aaa!important;}
+#sb-root.sb-density-compact #tab-history .sb-hist-table :is(th,td){padding-top:2px;padding-bottom:2px;}
+/* (15.68.13) History SITE section: the board's Site accent (green, as the Site card in Shift Plan Targets). */
+#sb-root #tab-history .metrics-section.sb-hist-site{border-left:4px solid #2e7d32!important;}
+/* (15.68.13) Current Week / Prior Week toggle: the Current Day / Prior Day toggle style, incl. dark mode. */
+#sb-root.dark-mode #tab-history .day-toggle{background:#16213e!important;color:#fff!important;border-color:#555!important;}
+#sb-root.dark-mode #tab-history .day-toggle.active{background:#1565c0!important;color:#fff!important;border-color:#1565c0!important;}
+/* (15.68.12) HEADER: the "Ready / \u2713 Updated" status (#last-update, same element and writers) sits centered
+   under the SDC \u00b7 SYNC \u00b7 BOARD banner, so the left group and the right group stay level on one line.
+   #sb-nav-mid takes the flex/margin the banner had; the negative margins keep the nav height about the same.
+   The banner itself, its colors and the Sync-tab-only toggle are unchanged; still hidden at <=1250px as before. */
+#sb-nav-mid{flex:1 1 auto;min-width:40px;margin:-4px 10px;display:flex;flex-direction:column;align-items:stretch;justify-content:center;}
+#sb-nav-mid #sb-truck-road{flex:none;margin:0;min-width:0;align-self:stretch;}
+#sb-nav-mid #last-update{display:block;text-align:center;font-size:10px;line-height:11px;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.topnav-right{flex-shrink:0;}
+@media(max-width:1500px){#sb-nav-mid{margin:-4px 5px;min-width:30px;}}
+@media(max-width:1250px){#sb-nav-mid{margin:-4px 3px;min-width:20px;}#sb-nav-mid #last-update{display:none;}}
 `;}
 
 // === HOURLY TAB ===
@@ -7571,7 +8958,8 @@ async function fetchHourlyData(){
     // (1003021) report itself (parseFnRollup.wallBuilderHC counts AAs under the Wall Builder
     // function) — no separate fetch needed.
     try{
-        const results=await Promise.all(hours.map(hr=>fetchPeriod(site,startDate,hr)));
+        const hrTick=sbProgressTick(hours.length,(n,t)=>{if(statusEl&&/^Fetching hourly data/.test(statusEl.textContent))statusEl.textContent='Fetching hourly data... '+n+'/'+t;});   // (15.68.8) V4
+        const results=await Promise.all(hours.map(hr=>hrTick(fetchPeriod(site,startDate,hr))));
         const hourlyData=results.map((raw,i)=>{
             const stow=raw.stow||{},pStow=raw.palletStow||{},pick=raw.pick||{},obDock=raw.obDock||{},sort=raw.sort||{},ppr=raw.ppr||{},rsr=raw.rsr||{},toFluid=raw.toFluidLoad||{},toDock=raw.toDock||{};
             // OB loaded volume (cases) = TO Fluid Load jobs + Transfer Out Dock pallet cases (split
@@ -7701,7 +9089,7 @@ function renderHourlyTables(hourlyData,totalHours){
         // Walk cages on dock (picked adds, loaded clears).
         if(density>0)walkCages(hourlyData.map(h=>h.ob),'pickUnits','loadedUnits',seed,density,'cages');
         const cols=['Hour','Cartons Pick','Loaded Cartons','Difference','Cages on Dock','Cartons Pick HC','Cartons Pick Rate','Loaded Cartons HC','Loaded Cartons Rate','Flow Balance','Flow Deviation','Status'];
-        const head='<tr>'+cols.map(c=>`<th>${c}</th>`).join('')+'</tr>';
+        const head='<tr>'+cols.map(c=>`<th${sbFlowTip('ob',c)}>${c}</th>`).join('')+'</tr>';
         const rows=hourlyData.map(h=>{
             const o=h.ob;
             const pick=o.pickUnits||0,loaded=o.loadedUnits||0;
@@ -7749,7 +9137,7 @@ function renderHourlyTables(hourlyData,totalHours){
         const seed=ibRec?ibRec.cages:0;
         if(density>0)walkCages(hourlyData.map(h=>h.ib),'rsrVol','stowUnits',seed,density,'cages');
         const cols=['Hour','Cases Received','Cases Stowed','Difference','Cages on Dock','Receive HC','RSR (Receive Rate)','Stow HC','Stow Rate','Flow Balance','Flow Deviation','Status'];
-        const head='<tr>'+cols.map(c=>`<th>${c}</th>`).join('')+'</tr>';
+        const head='<tr>'+cols.map(c=>`<th${sbFlowTip('ib',c)}>${c}</th>`).join('')+'</tr>';
         const rows=hourlyData.map(h=>{
             const b=h.ib;
             const received=b.rsrVol||0,stowed=b.stowUnits||0;
@@ -7855,9 +9243,163 @@ function renderHourlyTables(hourlyData,totalHours){
     colorCells('ib-hourly','CPLH',lpIbCplh);
     colorCells('ob-hourly','Pick Rate',lpTop);
     colorCells('ob-hourly','CPLH',lpObCplh);
+    // (15.68.5) Current-hour highlight + sparklines. Class/SVG additions only, never a re-render.
+    try{ sbHourlyDecorate(container,hourlyData,config); }catch(e){ console.warn('[SB-HOURLY] decorate failed',e); }
     // After the tables paint, make sure we're scrolled to the top so users don't have to scroll.
     window.scrollTo(0,0);
 }
+
+// ===== (15.68.5) VISUAL-POLISH V1: Hourly tab current hour + sparklines =====
+// sbHourlyDecorate only adds classes, a NOW tag and small inline SVGs to the tables that
+// renderHourlyTables already built. It never calls renderHourlyTables or postHourlyFlowToSlack,
+// so it is safe to call again when the Hourly tab is opened (no Slack post, no fetch, no timer).
+// Index of the current hour slot: the last slot whose start has passed, using the same Days/Nights
+// "has started" test as the future-blanking loop in renderHourlyTables. Returns -1 before SOS, and
+// -1 at or after EOS when eosMins is given (pass null for the last started slot with no EOS cut-off).
+function sbHourlyCurrentIdx(labels,nowMins,shiftType,eosMins){
+    let idx=-1;
+    (labels||[]).forEach((lab,i)=>{
+        const p=String(lab||'').split(':');
+        const slotH=parseInt(p[0]);if(isNaN(slotH))return;
+        const slotMins=slotH*60+(parseInt(p[1])||0);
+        let started;
+        if(shiftType==='Nights'){
+            if(slotH>=12)started=nowMins>=720?nowMins>=slotMins:true;
+            else started=nowMins<720?nowMins>=slotMins:false;
+        }else{
+            started=nowMins>=slotMins;
+        }
+        if(started)idx=i;
+    });
+    if(idx>=0&&eosMins!=null){
+        if(shiftType==='Nights'){if(nowMins<720&&nowMins>=eosMins)return -1;}
+        else if(nowMins>=eosMins)return -1;
+    }
+    return idx;
+}
+// SVG path ("M x y L x y ...") for a sparkline of w x h px with 2 px padding. lo/hi set the value
+// range (default: min/max of values). Returns '' for fewer than 2 points.
+function sbSparkPath(values,w,h,lo,hi){
+    const v=(values||[]).filter(x=>typeof x==='number'&&isFinite(x));
+    if(v.length<2)return '';
+    const mn=lo!=null?lo:Math.min(...v),mx=hi!=null?hi:Math.max(...v);
+    const pad=2,iw=w-pad*2,ih=h-pad*2,step=iw/(v.length-1);
+    const y=x=>mx>mn?pad+ih-(x-mn)/(mx-mn)*ih:pad+ih/2;
+    return v.map((x,i)=>(i?'L':'M')+(pad+i*step).toFixed(1)+' '+y(x).toFixed(1)).join(' ');
+}
+function sbHourlyDecorate(container,hourlyData,config){
+    if(!container||!Array.isArray(hourlyData)||!hourlyData.length)return;
+    // Clear an earlier pass (the tab-open refresh runs on the same DOM).
+    container.querySelectorAll('.sb-hr-now').forEach(el=>el.classList.remove('sb-hr-now'));
+    container.querySelectorAll('.sb-hr-now-col').forEach(el=>el.classList.remove('sb-hr-now-col'));
+    container.querySelectorAll('.sb-hr-nowtag,.sb-spark').forEach(el=>el.remove());
+    const cfg=config||{};
+    const sched=(cfg.shiftType==='Nights'?cfg.nights:cfg.days)||{};
+    const eos=sched.p3?(sched.p3.eh*60+(sched.p3.em||0)):null;
+    const now=new Date();const nowMins=now.getHours()*60+now.getMinutes();
+    const labels=hourlyData.map(h=>h.label);
+    const cur=sbHourlyCurrentIdx(labels,nowMins,cfg.shiftType,eos);
+    const lastStarted=sbHourlyCurrentIdx(labels,nowMins,cfg.shiftType,null);
+    const nowTag=()=>{const s=document.createElement('span');s.className='sb-hr-nowtag sb-nosnip';s.textContent='NOW';return s;};
+    if(cur>=0){
+        // IB/OB Flow tables: hours are rows.
+        container.querySelectorAll('.ib-flow-hourly .flow-table tbody,.ob-flow-hourly .flow-table tbody').forEach(tb=>{
+            const tr=tb.rows[cur];if(!tr)return;
+            tr.classList.add('sb-hr-now');
+            if(tr.cells[0])tr.cells[0].appendChild(nowTag());
+        });
+        // Sort table: hours are columns (cell 0 = label, last cell = Total).
+        const st=container.querySelector('.sort-hourly .metrics-table');
+        if(st)Array.from(st.rows).forEach((tr,ri)=>{
+            const c=tr.cells[cur+1];if(!c||cur+1>=tr.cells.length-1)return;
+            c.classList.add('sb-hr-now-col');
+            if(ri===0)c.appendChild(nowTag());
+        });
+    }
+    // Sparklines from the data already on hand: started slots that have data (future zero slots dropped).
+    const dk=!!document.getElementById('sb-root')?.classList.contains('dark-mode');
+    const upto=lastStarted>=0?lastStarted:hourlyData.length-1;
+    const series=(ok,fn)=>{const out=[];hourlyData.forEach((h,i)=>{if(i>upto||!ok(h))return;const v=fn(h);if(typeof v==='number'&&isFinite(v))out.push(v);});return out;};
+    const fmtN=v=>Math.round(v).toLocaleString();
+    const fmtP=v=>v.toFixed(1)+'%';
+    const NS='http://www.w3.org/2000/svg',W=120,H=22;
+    function sparkItem(label,vals,color,fmt,ref){
+        if(vals.length<2)return null;
+        const vmin=Math.min(...vals),vmax=Math.max(...vals);
+        const lo=ref!=null?Math.min(vmin,ref):vmin,hi=ref!=null?Math.max(vmax,ref):vmax;
+        const it=document.createElement('span');it.className='sb-spark-item';
+        it.title=label+': min '+fmt(vmin)+', max '+fmt(vmax)+' ('+vals.length+' hours)';
+        const lb=document.createElement('span');lb.className='sb-spark-lbl';lb.textContent=label;
+        const svg=document.createElementNS(NS,'svg');
+        svg.setAttribute('width',String(W));svg.setAttribute('height',String(H));
+        svg.setAttribute('viewBox','0 0 '+W+' '+H);svg.setAttribute('aria-hidden','true');
+        if(ref!=null){
+            const r=document.createElementNS(NS,'path');
+            r.setAttribute('d',sbSparkPath([ref,ref],W,H,lo,hi));r.setAttribute('fill','none');
+            r.setAttribute('stroke',dk?'#8a8a8a':'#9e9e9e');r.setAttribute('stroke-width','1');r.setAttribute('stroke-dasharray','3 2');
+            svg.appendChild(r);
+        }
+        const p=document.createElementNS(NS,'path');
+        p.setAttribute('d',sbSparkPath(vals,W,H,lo,hi));p.setAttribute('fill','none');
+        p.setAttribute('stroke',color);p.setAttribute('stroke-width','1.5');
+        p.setAttribute('stroke-linejoin','round');p.setAttribute('stroke-linecap','round');
+        svg.appendChild(p);
+        const vl=document.createElement('span');vl.className='sb-spark-val';vl.textContent=fmt(vals[vals.length-1]);
+        it.appendChild(lb);it.appendChild(svg);it.appendChild(vl);
+        return it;
+    }
+    function attach(sel,items){
+        const h3=container.querySelector(sel+'>h3');const list=items.filter(Boolean);
+        if(!h3||!list.length)return;
+        const box=document.createElement('span');box.className='sb-spark sb-nosnip';
+        list.forEach(x=>box.appendChild(x));
+        h3.classList.add('sb-spark-host');h3.appendChild(box);
+    }
+    const ibC=dk?'#64b5f6':'#1565c0',obC=dk?'#ffab40':'#e65100',sortC=dk?'#ce93d8':'#6a1b9a';
+    const ibFlow=h=>(h.ib.rsrVol||0)>0||(h.ib.stowUnits||0)>0;
+    const obFlow=h=>(h.ob.pickUnits||0)>0||(h.ob.loadedUnits||0)>0;
+    attach('.ib-flow-hourly',[
+        sparkItem('Cages on Dock',series(h=>ibFlow(h)&&h.ib.cages!=null,h=>h.ib.cages),ibC,fmtN),
+        sparkItem('Flow Balance',series(h=>(h.ib.rsrVol||0)>0,h=>(h.ib.stowUnits||0)/h.ib.rsrVol*100),ibC,fmtP,100)
+    ]);
+    attach('.ob-flow-hourly',[
+        sparkItem('Cages on Dock',series(h=>obFlow(h)&&h.ob.cages!=null,h=>h.ob.cages),obC,fmtN),
+        sparkItem('Flow Balance',series(h=>(h.ob.pickUnits||0)>0,h=>(h.ob.loadedUnits||0)/h.ob.pickUnits*100),obC,fmtP,100)
+    ]);
+    if(hourlyData.some(h=>h.sort&&h.sort.totalUnits>0)){
+        attach('.sort-hourly',[sparkItem('Sorted/hr',series(h=>h.sort&&h.sort.totalUnits>0,h=>h.sort.totalUnits),sortC,fmtN)]);
+    }
+}
+// Hover definitions for the IB/OB Flow column headers (native title, not captured by Snip).
+const SB_FLOW_COL_TIPS=Object.freeze({
+    ib:Object.freeze({
+        'Cases Received':'Cases received this hour (RSR/IDRT support volume)',
+        'Cases Stowed':'Cases stowed this hour (Case Transfer In)',
+        'Difference':'Cases Received minus Cases Stowed. Positive means the dock grew this hour',
+        'Cages on Dock':'Running cages on dock: saved SOS cages, plus received, minus stowed, divided by cage density',
+        'Receive HC':'Associates receiving this hour',
+        'RSR (Receive Rate)':'Receive rate per associate hour',
+        'Stow HC':'Associates stowing this hour',
+        'Stow Rate':'Stow rate per associate hour',
+        'Flow Balance':'Cases Stowed divided by Cases Received. 100% or more means stow kept up this hour',
+        'Flow Deviation':'How far Flow Balance is from 100% this hour',
+        'Status':'Dock runway health (cases on dock vs. cases stowed per hour), not this hour\u2019s balance: Healthy 1h or more, Warning 30-59m, Critical 29m or less'
+    }),
+    ob:Object.freeze({
+        'Cartons Pick':'Cartons picked this hour (Transfer Out Pick)',
+        'Loaded Cartons':'Cartons loaded this hour',
+        'Difference':'Cartons Pick minus Loaded Cartons. Positive means the dock grew this hour',
+        'Cages on Dock':'Running cages on dock: saved SOS cages, plus picked, minus loaded, divided by cage density',
+        'Cartons Pick HC':'Associates picking this hour',
+        'Cartons Pick Rate':'Pick rate per associate hour',
+        'Loaded Cartons HC':'Associates on the dock this hour (Fluid Load + Dock)',
+        'Loaded Cartons Rate':'Load rate per associate hour (Fluid Load JPH)',
+        'Flow Balance':'Loaded Cartons divided by Cartons Pick. 100% or more means loading kept up this hour',
+        'Flow Deviation':'How far Flow Balance is from 100% this hour',
+        'Status':'Dock backlog health (cases on dock vs. load rate), not this hour\u2019s balance: Healthy under 1.5h, Warning 1.5-2h, Critical 2h or more'
+    })
+});
+function sbFlowTip(dir,col){const t=(SB_FLOW_COL_TIPS[dir]||{})[col];return t?' title="'+t+'"':'';}
 
 // ============================ VRETs (V-Returns) ============================
 // Weekly V-Returns tracker: Pack (1003056) + Pick (1003034) EACH-Total from FCLM function
@@ -8266,7 +9808,7 @@ async function fetchVRETsData(){
         const weekEnd=new Date(weekStart);weekEnd.setDate(weekStart.getDate()+6);
         const today=todayActual<=weekEnd?todayActual:weekEnd;
         const data=await fetchVRETsWeek(site,weekStart,today);
-        currentVRETs={data,goal,weekNum,site};
+        currentVRETs={data,goal,weekNum,site,at:Date.now()};
         renderVRETsTab(currentVRETs);
         updateVRETsPanel(currentVRETs); // also refresh the compact Sync-tab panel
         if(statusEl)statusEl.textContent='\u2713 Updated '+new Date().toLocaleTimeString();
@@ -8294,8 +9836,8 @@ function renderVRETsTab(v){
 
     const kpis=`<div class="vrets-kpis">
         <div class="vrets-kpi"><div class="k-label">PACK WEEKLY GOAL (UNITS)</div><div class="k-val">${fmtN(goal)}</div><div class="k-sub">Goal per shift: ${fmtN(perShiftGoal)}</div></div>
-        <div class="vrets-kpi"><div class="k-label">PACK WTD (UNITS)</div><div class="k-val">${wtdPack>=goal?fmtN(wtdPack):fmtN(wtdPack)+' / '+fmtN(wtdGoal)}</div><div class="vrets-bar"><div style="width:${Math.min(progressPct,100)}%"></div></div><div class="k-sub">${progressPct.toFixed(1)}%</div></div>
-        <div class="vrets-kpi"><div class="k-label">DELTA (VS GOAL)</div><div class="k-val" style="color:${statusColor};">${fmtN(delta)}</div><div class="k-sub" style="color:${statusColor};">\u25CF ${status}</div></div>
+        <div class="vrets-kpi"><div class="k-label"${sbGlossTip('VRETKWTD')}>PACK WTD (UNITS)</div><div class="k-val">${wtdPack>=goal?fmtN(wtdPack):fmtN(wtdPack)+' / '+fmtN(wtdGoal)}</div><div class="vrets-bar"><div style="width:${Math.min(progressPct,100)}%"></div></div><div class="k-sub">${progressPct.toFixed(1)}%</div></div>
+        <div class="vrets-kpi"><div class="k-label"${sbGlossTip('VRETKDELTA')}>DELTA (VS GOAL)</div><div class="k-val" style="color:${statusColor};">${fmtN(delta)}</div><div class="k-sub" style="color:${statusColor};">\u25CF ${status}</div></div>
     </div>`;
 
     // Daily Progress
@@ -8356,7 +9898,177 @@ function renderVRETsTab(v){
 
     const creditHTML='<div style="text-align:center;font-size:10px;color:#999;margin-top:10px;font-style:italic;">Inspired by sorianou</div>';
     content.innerHTML=kpis+dailyHTML+shiftHTML+clawHTML+creditHTML;
+    if(sbFeatureOn('clawSim'))sbClawSimMount(content,v,{goal,wtdPack,wtdGoal,perShiftGoal,daysElapsed,data});   // QOL-CLAWSIM (15.68.2)
     window.scrollTo(0,0);
+}
+// ── QOL-CLAWSIM (15.68.2) ──
+// VRETs Claw-Back Simulator (design §8, Requirement 8). A collapsed section at the bottom of the VRETs
+// tab with a local scenario copied from currentVRETs. Nothing is written back: syncboard_vret_goal,
+// currentVRETs, the VRETs tables, and the Sync VRETs panel do not change, and the simulator makes no
+// network request and sends no usage ping. The existing VRETs fetch returns no pack hours, so pack
+// rate starts empty. goal ÷ 14 is kept (owner answer D-9). Times use this computer's clock (D-7).
+// Input limits [min, max] (design §8.2). shifts and simHC must be integers.
+const SB_CLAW_LIMITS={goal:[1,10000000],wtd:[0,10000000],shifts:[0,21],rate:[0.1,5000],prodHrs:[0.5,14],simHC:[0,2000]};
+// Output labels. The two percentages never share a label (Requirement 8.6).
+const SB_CLAW_LABELS=Object.freeze({pctFull:'% of full weekly goal',pctExpected:'% of expected WTD (existing formula)',increase:'Increase vs goal \u00F7 14 (existing)'});
+// Scenario state in memory: {key:'site|weekNum', open, vals:{field:typed text}}. Kept across VRETs
+// re-renders of the same site and week; cleared by sbCtxBump('site').
+let sbClawState=null;
+// Remaining shifts with the existing Claw-Back Plan formula of renderVRETsTab, unchanged.
+function sbClawRemainingShifts(data){
+    const d=Array.isArray(data)?data:[];
+    return (7-d.length)*2+((d[d.length-1]&&!d[d.length-1].nightStarted)?1:0);
+}
+// Default inputs (design §8.2). ctx: {goal, wtdPack, data}; prodHrs: the site's Days schedule
+// productive hours (or null). weekComplete: all 7 days elapsed and no shift left (past week).
+function sbClawDefaults(ctx,prodHrs){
+    const c=ctx||{}, data=Array.isArray(c.data)?c.data:[], shifts=sbClawRemainingShifts(data);
+    const okN=x=>typeof x==='number'&&isFinite(x);
+    return{goal:okN(c.goal)&&c.goal>0?c.goal:null, wtd:okN(c.wtdPack)?c.wtdPack:null, shifts:shifts, rate:null,
+        prodHrs:okN(prodHrs)&&prodHrs>0?Math.round(prodHrs*100)/100:null, simHC:null,
+        weekComplete:data.length>=7&&shifts===0};
+}
+// Pure simulator math (design §8.2, §8.3). inputs: {goal, wtd, shifts, rate, prodHrs, simHC,
+// daysElapsed} (numbers or strings). perShiftGoal and wtdGoal use the existing renderVRETsTab
+// formulas on the scenario goal. Returns {fields, val, out, why, status, gapBasis}: fields[k] is
+// 'ok'|'missing'|'invalid'; each out value is a finite number or null with why[k] as the reason.
+// gap uses the scenario projection when sim HC is set (gapBasis 'scenario'), else WTD ('current').
+function sbClawCalc(inputs){
+    const i=inputs||{}, L=SB_CLAW_LIMITS, fields={}, val={};
+    Object.keys(L).forEach(k=>{
+        const n=sbPlannerNum(i[k]);let s='ok';
+        if(n===null)s='missing';
+        else if(isNaN(n)||n<L[k][0]||n>L[k][1]||((k==='shifts'||k==='simHC')&&n!==Math.floor(n)))s='invalid';
+        fields[k]=s;val[k]=s==='ok'?n:null;
+    });
+    const de=Number(i.daysElapsed), days=isFinite(de)&&de>=0?de:0;
+    const out={remaining:null,perShiftGoal:null,wtdGoal:null,unitsPerShift:null,hrsPerShift:null,hcPerShift:null,increase:null,projWeekly:null,gap:null,pctFull:null,pctExpected:null};
+    const why={};
+    const bad=k=>fields[k]==='missing'?(k==='rate'?'Enter pack rate':k==='simHC'?'Enter sim HC':'Needs input'):fields[k]==='invalid'?'Invalid input':null;
+    const need=ks=>{for(const k of ks){const r=bad(k);if(r)return r;}return null;};
+    const set=(k,ks,fn)=>{const r=need(ks);if(r){why[k]=r;return;}const v=fn();if(typeof v==='string'){why[k]=v;return;}if(typeof v!=='number'||!isFinite(v)){why[k]='Calculation error';return;}out[k]=v;};
+    set('remaining',['goal','wtd'],()=>Math.max(0,val.goal-val.wtd));
+    set('perShiftGoal',['goal'],()=>Math.round(val.goal/14));
+    set('wtdGoal',['goal'],()=>Math.round(val.goal*days/7));
+    const achieved=out.remaining===0;
+    const perShift=(k,ks,fn)=>set(k,['goal','wtd'],()=>achieved?'Weekly goal achieved':(need(['shifts'])||(val.shifts===0?'No scheduled shifts remain':(need(ks)||fn()))));
+    perShift('unitsPerShift',[],()=>Math.ceil(out.remaining/val.shifts));
+    perShift('hrsPerShift',['rate'],()=>out.unitsPerShift/val.rate);
+    perShift('hcPerShift',['rate','prodHrs'],()=>Math.ceil(out.hrsPerShift/val.prodHrs-1e-9));
+    perShift('increase',[],()=>out.unitsPerShift-out.perShiftGoal);
+    set('projWeekly',['simHC','wtd','rate','prodHrs','shifts'],()=>val.wtd+val.simHC*val.rate*val.prodHrs*val.shifts);
+    const gapBasis=out.projWeekly!=null?'scenario':'current';
+    set('gap',['goal','wtd'],()=>(out.projWeekly!=null?out.projWeekly:val.wtd)-val.goal);
+    set('pctFull',['goal','wtd'],()=>val.wtd/val.goal*100);
+    set('pctExpected',['goal','wtd'],()=>out.wtdGoal>0?val.wtd/out.wtdGoal*100:'No expected WTD yet');
+    const status=achieved?'Weekly goal achieved':(fields.shifts==='ok'&&val.shifts===0?'No scheduled shifts remain':null);
+    return{fields,val,out,why,status,gapBasis};
+}
+// Copy Recovery Plan text (design §8.3, Requirement 8.11): at most 10 lines with site, week number,
+// inputs, outputs, and the Estimate label. s: {site, weekNum, weekComplete}; r: the sbClawCalc result.
+function sbClawCopyText(s,r){
+    const D='\u2014', o=(r&&r.out)||{}, w=(r&&r.why)||{}, vv=(r&&r.val)||{}, L=SB_CLAW_LABELS;
+    const n=(x,d)=>(typeof x==='number'&&isFinite(x))?fmt(x,d||0):D;
+    const q=(k,d)=>o[k]!=null?fmt(o[k],d||0):D+(w[k]?' '+w[k]:'');
+    const p=k=>o[k]!=null?o[k].toFixed(1)+'%':D;
+    const lines=[
+        'SDC Sync Board \u00B7 VRETs Claw-Back Plan (Estimate)',
+        (s&&s.site||D)+' \u00B7 Week '+(s&&s.weekNum||D)+(s&&s.weekComplete?' (week complete)':''),
+        'Weekly goal '+n(vv.goal)+' \u00B7 WTD packed '+n(vv.wtd)+' \u00B7 Remaining '+q('remaining'),
+        'Remaining shifts '+n(vv.shifts)+' \u00B7 Pack rate '+(vv.rate==null?D:fmt(vv.rate,1)+' UPH')+' \u00B7 Productive hrs/shift '+n(vv.prodHrs,2)+' \u00B7 Sim HC '+n(vv.simHC),
+        'Units per shift '+q('unitsPerShift')+' \u00B7 Labor hrs per shift '+q('hrsPerShift',1)+' \u00B7 HC per shift '+q('hcPerShift'),
+        L.increase+' '+(o.increase==null?q('increase'):(o.increase>=0?'+':'\u2212')+fmt(Math.abs(o.increase)))+' (goal/shift '+n(o.perShiftGoal)+')',
+        'Projected weekly '+q('projWeekly')+' \u00B7 '+(o.gap==null?'Gap '+D:(o.gap>=0?'Surplus ':'Gap ')+fmt(Math.abs(o.gap))+(r.gapBasis==='current'?' (at current WTD)':'')),
+        L.pctFull+' '+p('pctFull')+' \u00B7 '+L.pctExpected+' '+p('pctExpected')
+    ];
+    if(r&&r.status)lines.push('Status: '+r.status);
+    return lines.join('\n');
+}
+// Inline simulator (design §8.1), called by one line in renderVRETsTab after content.innerHTML.
+// Inserted before content.lastElementChild (the "Inspired by sorianou" credit line), so the credit
+// stays last. The template is fixed text only; every data value is written with .value or
+// textContent. Hidden in Snip by sb-nosnip. Errors are logged and never break the VRETs tab.
+function sbClawSimMount(content,v,ctx){
+    try{
+        if(!content||!v||!ctx)return;
+        const key=String(v.site||'')+'|'+String(v.weekNum||'');
+        if(!sbClawState||sbClawState.key!==key)sbClawState={key:key,open:false,vals:{}};
+        const st=sbClawState, D='\u2014', L=SB_CLAW_LABELS, FIELDS=['goal','wtd','shifts','rate','prodHrs','simHC'];
+        const cfg=loadConfig(), now=new Date(), site=v.site||cfg.site;
+        let prodHrs=null, hint='';
+        try{const sched=sbSchedForOccurrence(site,'Days',now,cfg.site===site?cfg:null);const c=sched?sbShiftClock(sbShiftOccurrence(sched,'Days',now),now,site):null;if(c&&c.status!=='unavailable')prodHrs=c.prodTotalMin/60;}catch(e){console.warn('[SB-CLAW] schedule failed',e);}
+        const def=sbClawDefaults(ctx,prodHrs);
+        try{
+            if(!def.weekComplete&&cfg.site===site){
+                const type=cfg.shiftType==='Nights'?'Nights':'Days', sched=type==='Nights'?cfg.nights:cfg.days;
+                const c=sbShiftClock(sbShiftOccurrence(sched,type,getShiftDates(cfg).startDate),now,cfg.site);
+                if(c.status==='in-progress')hint='Current '+type+' shift: '+sbFmtDur(c.prodRemainMin)+' productive time left (this computer\'s clock). The remaining-shift count includes it as one full shift; adjust if needed.';
+                else if(c.status==='not-started')hint='Current '+type+' shift has not started.';
+                else if(c.status==='complete')hint='Current '+type+' shift is complete.';
+            }
+        }catch(e){console.warn('[SB-CLAW] clock failed',e);}
+        const row=(label,cell)=>'<tr><td>'+label+'</td><td>'+cell+'</td></tr>';
+        const num=(f,min,max,step,ph)=>'<input type="number" class="sb-cs-input" data-f="'+f+'" min="'+min+'" max="'+max+'" step="'+step+'" placeholder="'+(ph||'Needs input')+'">';
+        const outC=k=>'<span data-o="'+k+'"></span>';
+        const det=document.createElement('details');
+        det.className='vrets-section sb-clawsim sb-nosnip';
+        det.innerHTML=['<summary>Claw-Back Simulator (estimate)</summary>','<div class="sb-cs">',
+            '<div class="sb-cs-note">Scenario only. Changing these values does not change the VRET goal, the tables above, or the Sync VRETs panel.</div>',
+            '<table class="metrics-table sb-cs-in"><tbody>',
+            row('Weekly pack goal',num('goal',1,10000000,1)),
+            row('WTD packed units',num('wtd',0,10000000,1)),
+            row('Remaining pack volume',outC('remaining')),
+            row('Remaining scheduled shifts '+outC('weekDone'),num('shifts',0,21,1)),
+            row('Pack rate (UPH)',num('rate',0.1,5000,0.1,'Enter pack rate')),
+            row('Productive hours per shift',num('prodHrs',0.5,14,0.01)),
+            row('Simulated headcount (optional)',num('simHC',0,2000,1,'Optional')),
+            '</tbody></table>',
+            '<div class="sb-cs-note" data-o="hint"></div>',
+            '<table class="metrics-table sb-cs-out"><tbody>',
+            row('Required units per remaining shift',outC('unitsPerShift')),
+            row('Required labor hours per shift',outC('hrsPerShift')),
+            row('Estimated productive headcount per shift',outC('hcPerShift')),
+            row(L.increase,outC('increase')),
+            row('Projected weekly completion (scenario)',outC('projWeekly')),
+            row('Projected remaining gap or surplus',outC('gap')),
+            row(L.pctFull,outC('pctFull')),
+            row(L.pctExpected,outC('pctExpected')),
+            row('Status',outC('status')),
+            '</tbody></table>',
+            '<div class="sb-cs-btns"><button type="button" class="btn btn-small" data-a="reset">Reset Scenario</button><button type="button" class="btn btn-small btn-primary" data-a="copy">Copy Recovery Plan</button></div>',
+            '</div>'].join('');
+        if(st.open)det.open=true;
+        content.insertBefore(det,content.lastElementChild);
+        const q=s=>det.querySelector(s), F=k=>q('[data-f="'+k+'"]'), O=k=>q('[data-o="'+k+'"]');
+        const txt=(k,s)=>{const el=O(k);if(el)el.textContent=s;};
+        txt('hint',hint);txt('weekDone',def.weekComplete?'(Week complete)':'');
+        const fill=()=>{FIELDS.forEach(k=>{const el=F(k);if(!el)return;const sv=st.vals[k];el.value=sv!=null?sv:(def[k]==null?'':String(def[k]));});};
+        const read=()=>{const i={daysElapsed:ctx.daysElapsed};FIELDS.forEach(k=>{const el=F(k);i[k]=!el?null:(el.validity&&el.validity.badInput)?'x':el.value;});return i;};
+        let last=null;
+        const recompute=()=>{
+            try{
+                const r=sbClawCalc(read());last=r;
+                FIELDS.forEach(k=>{const el=F(k);if(!el)return;const b=r.fields[k]==='invalid';el.classList.toggle('sb-cs-invalid',b);el.setAttribute('aria-invalid',b?'true':'false');});
+                const o=r.out, sh=(k,f)=>txt(k,o[k]==null?D+' '+(r.why[k]||'Needs input'):f(o[k]));
+                sh('remaining',x=>fmt(x));sh('unitsPerShift',x=>fmt(x));sh('hrsPerShift',x=>fmt(x,1));sh('hcPerShift',x=>fmt(x));
+                sh('increase',x=>(x>=0?'+':'\u2212')+fmt(Math.abs(x))+' (goal/shift '+fmt(o.perShiftGoal)+')');
+                sh('projWeekly',x=>fmt(x));
+                sh('gap',x=>(x>=0?'Surplus ':'Gap ')+fmt(Math.abs(x))+(r.gapBasis==='current'?' (at current WTD; set sim HC for a scenario)':''));
+                sh('pctFull',x=>x.toFixed(1)+'%');sh('pctExpected',x=>x.toFixed(1)+'%');
+                txt('status',r.status||D);
+            }catch(e){console.warn('[SB-CLAW] recompute failed',e);}
+        };
+        det.addEventListener('toggle',()=>{st.open=det.open;});
+        det.addEventListener('input',e=>{const k=e.target&&e.target.dataset&&e.target.dataset.f;if(!k)return;st.vals[k]=e.target.value;recompute();});
+        q('[data-a="reset"]').addEventListener('click',()=>{st.vals={};fill();recompute();});
+        q('[data-a="copy"]').addEventListener('click',()=>{
+            try{
+                if(!last)recompute();
+                GM_setClipboard(sbClawCopyText({site:site,weekNum:v.weekNum,weekComplete:def.weekComplete},last),'text');sbToast('Copied');
+            }catch(e){console.warn('[SB-CLAW] copy failed',e);sbToast('Copy failed');}
+        });
+        fill();recompute();
+    }catch(e){console.warn('[SB-CLAW] mount failed',e);}
 }
 
 // Compact VRETs panel on the Sync tab (populated from the same weekly fetch).
@@ -8383,7 +10095,7 @@ function updateVRETsPanel(v){
         de.style.setProperty('color',delta>=0?(dk?SB_TXT_DARK:SB_TXT_LIGHT).good:(dk?SB_TXT_DARK:SB_TXT_LIGHT).bad,'important');}
     setEl('sync-vret-today-pick',fmt(last.totalPick||0));
     setEl('sync-vret-today-pack',fmt(last.totalPack||0));
-    const bar=document.getElementById('sync-vret-bar');if(bar)bar.style.width=Math.min(pct,100)+'%';
+    const bar=document.getElementById('sync-vret-bar');if(bar)bar.style.width=Math.min(pct,100)+'%';sbAsOfPanel('sync-vret-asof',v.at);
 }
 
 // ============================ EOS WASH TAB ============================
@@ -11695,6 +13407,94 @@ let currentVRETs=null;
 // Holds the last-fetched Fast Start result so it can be re-applied after async renders settle.
 let currentFastStart=null;
 
+// ── QOL-OVERLAY (15.68.0) ──
+// Overlay host (design §3.3). Dialogs and toasts are appended to document.body, OUTSIDE #sb-root, so
+// Snip (html2canvas on #sb-root) never captures them. One modal at a time (opening one closes the
+// current one); Escape closes; Tab stays inside the panel; focus returns to the element that had it
+// when that element is still on the page. Closing removes the element and with it its listeners.
+// sbOverlayOpen({id, title, build(container, handle), onClose, modal:true}) -> handle.
+let sbOverlays=[], sbOverlaySeq=0, sbToastEl=null, sbToastTimer=null;
+const SB_OV_FOCUSABLE='a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+// Copy the board's dark-mode class onto an overlay or toast (the #sb-root dark rules do not reach it).
+function sbOverlayDark(el){const r=document.getElementById('sb-root');el.classList.toggle('dark-mode',!!(r&&r.classList.contains('dark-mode')));}
+function sbOverlayFocusables(panel){return Array.prototype.filter.call(panel.querySelectorAll(SB_OV_FOCUSABLE),n=>n.offsetParent!==null);}
+function sbOverlayOpen(opts){
+    const o=opts||{}, modal=o.modal!==false;
+    if(modal)sbOverlays.filter(h=>h.modal).forEach(sbOverlayClose);
+    const back=document.createElement('div');back.className='sb-ov-backdrop';back.setAttribute('data-sb-overlay',String(o.id||''));
+    sbOverlayDark(back);
+    const panel=document.createElement('div');panel.className='sb-ov-panel';panel.setAttribute('role','dialog');panel.tabIndex=-1;
+    if(modal)panel.setAttribute('aria-modal','true');
+    const head=document.createElement('div');head.className='sb-ov-head';
+    const title=document.createElement('div');title.className='sb-ov-title';title.id='sb-ov-title-'+(++sbOverlaySeq);title.textContent=String(o.title||'');
+    const x=document.createElement('button');x.type='button';x.className='btn btn-small sb-ov-close';x.setAttribute('aria-label','Close');x.textContent='\u00D7';
+    head.appendChild(title);head.appendChild(x);panel.appendChild(head);panel.setAttribute('aria-labelledby',title.id);
+    const body=document.createElement('div');body.className='sb-ov-body';panel.appendChild(body);
+    back.appendChild(panel);
+    const h={id:String(o.id||''),modal:modal,el:back,panel:panel,body:body,onClose:o.onClose,prevFocus:document.activeElement,closed:false};
+    x.addEventListener('click',()=>sbOverlayClose(h));
+    panel.addEventListener('keydown',e=>{
+        if(e.key==='Escape'){e.preventDefault();e.stopPropagation();sbOverlayClose(h);return;}
+        if(e.key!=='Tab')return;
+        const f=sbOverlayFocusables(panel);
+        if(!f.length){e.preventDefault();panel.focus();return;}
+        const first=f[0],last=f[f.length-1],a=document.activeElement;
+        if(e.shiftKey&&(a===first||a===panel)){e.preventDefault();last.focus();}
+        else if(!e.shiftKey&&(a===last||a===panel)){e.preventDefault();first.focus();}
+    });
+    document.body.appendChild(back);
+    sbOverlays.push(h);
+    try{if(typeof o.build==='function')o.build(body,h);}catch(e){console.warn('[SB-OVERLAY] build failed',e);}
+    const f=sbOverlayFocusables(panel).filter(n=>n!==x);
+    try{(f[0]||panel).focus();}catch(e){}
+    return h;
+}
+function sbOverlayClose(h){
+    if(!h||h.closed)return;
+    h.closed=true;
+    sbOverlays=sbOverlays.filter(v=>v!==h);
+    try{if(typeof h.onClose==='function')h.onClose();}catch(e){console.warn('[SB-OVERLAY] onClose failed',e);}
+    if(h.el&&h.el.parentNode)h.el.parentNode.removeChild(h.el);
+    const pf=h.prevFocus;
+    if(pf&&pf.isConnected&&typeof pf.focus==='function'){try{pf.focus();}catch(e){}}
+}
+// Called from sbQolTeardown (exitBoard) and at the start of a Snip. Also removes the toast.
+function sbOverlayCloseAll(){sbOverlays.slice().forEach(sbOverlayClose);sbToastRemove();}
+// Short status message (for example "Copied"), outside #sb-root, gone after 2.5 s.
+function sbToast(text){
+    try{
+        if(sbToastTimer){clearTimeout(sbToastTimer);sbToastTimer=null;}
+        if(!sbToastEl||!sbToastEl.isConnected){
+            sbToastEl=document.createElement('div');sbToastEl.className='sb-toast';
+            sbToastEl.setAttribute('role','status');sbToastEl.setAttribute('aria-live','polite');
+            document.body.appendChild(sbToastEl);
+        }
+        sbOverlayDark(sbToastEl);
+        sbToastEl.textContent=String(text==null?'':text);
+        sbToastTimer=setTimeout(()=>{sbToastTimer=null;if(!boardActive)return;sbToastRemove();},2500);
+    }catch(e){console.warn('[SB-OVERLAY] toast failed',e);}
+}
+function sbToastRemove(){
+    if(sbToastTimer){clearTimeout(sbToastTimer);sbToastTimer=null;}
+    if(sbToastEl&&sbToastEl.parentNode)sbToastEl.parentNode.removeChild(sbToastEl);
+    sbToastEl=null;
+}
+// QoL lifecycle (design §3.5): sbQolInit() is the last call of initBoard, sbQolTeardown() the first
+// call of exitBoard. Later tasks add their mounts and timers here. Every QoL timer callback returns
+// at once when !boardActive.
+let sbQolDelayTimer=null;
+function sbQolInit(){
+    sbPerf('qol:init');
+    try{if(sbFeatureOn('planner'))sbPlannerMount();}catch(e){console.warn('[SB-PLAN] mount failed',e);}   // 15.68.1
+}
+function sbQolTeardown(){
+    try{
+        if(sbQolDelayTimer)clearTimeout(sbQolDelayTimer);
+        sbQolDelayTimer=null;
+        sbOverlayCloseAll();
+    }catch(e){console.warn('[SB-QOL] teardown failed',e);}
+}
+
 function addLaunchBtn(){
     // RESILIENCE: never throw out of this function. If <body>/<head> isn't ready yet (can happen
     // on some userscript managers / Firefox timing even at document-idle), bail quietly and let
@@ -11838,7 +13638,9 @@ function makeLaunchDraggable(b){
 }
 
 function launch(){
+    sbPerf('launch:start');
     if(boardActive)return;boardActive=true;
+    sbInstallRecognize();   // (15.68.0) QOL-ONBOARD: before initBoard writes sb_board_site; never throws
     // REMOVE the launch button from the DOM before snapshotting originalBody, so the saved markup
     // does NOT contain a (hidden) #sb-launch. Otherwise exitBoard restores that stale button and
     // addLaunchBtn() no-ops on it (id already present) — leaving a dead/hidden button until the
@@ -11854,6 +13656,7 @@ function launch(){
 }
 
 function exitBoard(){
+    sbQolTeardown();   // (15.68.0) QOL: clear QoL timers, close overlays
     document.body.innerHTML=originalBody;
     boardActive=false;
     // Drop any stale #sb-launch that may have been baked into originalBody (older sessions), so
@@ -11878,11 +13681,12 @@ function clearBoard(){
     ['icqa-ro-shift-actual','icqa-ro-shift-pct','icqa-ro-week-actual','icqa-ro-week-pct','atlas-binc-value','atlas-binc-threshold','atlas-binc-count','atlas-shipfm-value','atlas-shipfm-threshold','atlas-shipfm-count'].forEach(id=>{const el=document.getElementById(id);if(el){el.textContent='\u2014';el.style.color='';el.classList.remove('pct-good','pct-warn','pct-bad');}});
     setEl('icqa-gca-value','\u2014');
     const gcaBanner=document.getElementById('icqa-gca-banner');if(gcaBanner)gcaBanner.style.background='#757575';
+    renderDeptGca('ib',null);renderDeptGca('ob',null);
     // Clear TOT
     const totEl=document.getElementById('tot-value');if(totEl)totEl.textContent='\u2014';
     // Clear 24hr goal tracker
     ['bb24-ib-text','bb24-ob-text','bb24-ib-density','bb24-ob-density'].forEach(id=>{const el=document.getElementById(id);if(el)el.textContent='\u2014';});
-    ['bb24-ib-bar','bb24-ob-bar'].forEach(id=>{const el=document.getElementById(id);if(el)el.style.width='0%';});
+    ['bb24-ib-bar','bb24-ob-bar'].forEach(id=>{const el=document.getElementById(id);if(el)el.style.width='0%';});['bb24-asof','site-cplh-asof'].forEach(id=>{const el=document.getElementById(id);if(el)el.textContent='';});
     // Clear hourly tables
     const hourlyContainer=document.getElementById('hourly-tables');if(hourlyContainer)hourlyContainer.innerHTML='';
     // Clear charts
@@ -11927,6 +13731,10 @@ function initBoard(){
         if(currentVRETs){renderVRETsTab(currentVRETs);updateVRETsPanel(currentVRETs);}};
     // Restore dark mode preference
     if(localStorage.getItem('syncboard_dark')==='1'){document.getElementById('sb-root').classList.add('dark-mode');document.getElementById('btn-dark').textContent='\u2600';}
+    // (15.68.10) VISUAL-POLISH V6: optional Compact density. Unset = today's density (Comfortable).
+    {const dSel=document.getElementById('settings-density');let dv='';try{dv=localStorage.getItem('syncboard_density')==='compact'?'compact':'';}catch(e){}
+     document.getElementById('sb-root').classList.toggle('sb-density-compact',dv==='compact');
+     if(dSel){dSel.value=dv;dSel.addEventListener('change',()=>{const on=dSel.value==='compact';document.getElementById('sb-root')?.classList.toggle('sb-density-compact',on);try{if(on)localStorage.setItem('syncboard_density','compact');else localStorage.removeItem('syncboard_density');}catch(e){}});}}
     // Usage pings fire on the actual BUTTON CLICK (not inside the fetch fns) so auto-loads and the
     // internal VRETs refresh in doFetch don't inflate the count. One deliberate click = one ping.
     document.getElementById('btn-fetch-hourly')?.addEventListener('click',()=>{trackUsage('hourly');fetchHourlyData();});
@@ -11960,6 +13768,10 @@ function initBoard(){
     document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&sbEosPrecaptureMode()&&sbEosEnabled())sbEosPrecaptureRecheck();});
     initEosPlanInputs(); // seed + wire the manual IB/DA daily-plan target inputs
     document.getElementById('btn-fetch-vrets')?.addEventListener('click',()=>{trackUsage('vrets');fetchVRETsData();});
+    // (15.68.11) History tab: on-demand fetch only. No usage ping for History loads (spec D-25).
+    document.getElementById('btn-fetch-history')?.addEventListener('click',()=>{sbHistLoad();});
+document.getElementById('btn-hist-week-current')?.addEventListener('click',()=>sbHistSetWeek('current'));   // (15.68.13)
+document.getElementById('btn-hist-week-prior')?.addEventListener('click',()=>sbHistSetWeek('prior'));
     // ICQA tab: click-only fetch (usage ping on the deliberate click) + persisted fallback target.
     document.getElementById('btn-fetch-icqa')?.addEventListener('click',()=>{trackUsage('icqa');fetchICQATabData();});
     try{localStorage.removeItem(ICQA_TAB_TARGET_KEY);}catch(e){}   // clear the retired fallback-box value
@@ -11996,8 +13808,8 @@ function initBoard(){
         try{localStorage.setItem(SLACK_SOS_KEY,sos);localStorage.setItem(SLACK_JOB_BALANCE_KEY,jb);localStorage.setItem(SLACK_FASTSTART_KEY,fs);localStorage.setItem(METRICS_URL_KEY,mu);}catch(e){}
         const note=document.getElementById('slack-save-note');if(note){note.textContent='\u2713 Saved (this browser only)';setTimeout(()=>{note.textContent='';},2500);}
     });
-    sel.onchange=e=>{config.site=e.target.value;sbApplySiteSchedule(config,new Date());saveConfig(config);sbPublishBoardSite(config.site);refreshSettingsInputs();currentMetrics=null;clearBoard();updatePeriodDots();sbApplyEosSiteGate();};
-    document.getElementById('shift-select').onchange=e=>{config.shiftType=e.target.value;saveConfig(config);currentMetrics=null;clearBoard();updatePeriodDots();doFetch();};
+    sel.onchange=e=>{sbCtxBump('site');sbHistReset();config.site=e.target.value;sbApplySiteSchedule(config,new Date());saveConfig(config);sbPublishBoardSite(config.site);refreshSettingsInputs();currentMetrics=null;clearBoard();updatePeriodDots();sbApplyEosSiteGate();};
+    document.getElementById('shift-select').onchange=e=>{sbCtxBump('shift');config.shiftType=e.target.value;saveConfig(config);currentMetrics=null;clearBoard();updatePeriodDots();doFetch();};
     document.querySelectorAll('.target-input').forEach(inp=>{inp.addEventListener('input',updateTargetRows);inp.addEventListener('change',()=>{saveTargetsUI();if(currentMetrics)renderTargets(currentMetrics);});});
     document.querySelectorAll('.nav-tab').forEach(tab=>tab.onclick=()=>{
         document.querySelectorAll('.nav-tab').forEach(t=>t.classList.remove('active'));
@@ -12016,6 +13828,8 @@ function initBoard(){
         if(tab.dataset.tab==='hourly'){
             const ht=document.getElementById('hourly-tables');
             if(ht&&ht.innerHTML.trim()===''){ht.innerHTML='<div style="padding:20px;font-size:14px;color:#666;">Click <strong>\u25B6 Fetch Hourly</strong> to load the hourly flow.</div>';}
+            // (15.68.5) Move the current-hour highlight to the hour it is now. Decorate only: no re-render.
+            else if(ht&&currentHourly&&currentHourly.data){try{sbHourlyDecorate(ht,currentHourly.data,loadConfig());}catch(e){console.warn('[SB-HOURLY] decorate failed',e);}}
         }
         // EOS Wash tab: NO auto-fetch — the user clicks "Fetch EOS Wash" themselves. Prompt in the
         // empty content area instead.
@@ -12029,6 +13843,8 @@ function initBoard(){
             if(_sbEosPre.dirty)sbEosPrecaptureSchedule(800);
             else sbEosPrecaptureRecheck();   // IPT may have been captured in another tab meanwhile
         }
+        // (15.68.11) History tab: NO auto-fetch. The user clicks "Fetch History"; prompt in the empty area.
+        if(tab.dataset.tab==='history')sbHistPrompt();
         // Prime the Fast Start tab controls the first time it's opened (no auto-fetch:
         // Fast Start is a heavy, on-demand query, so the user clicks Run themselves).
         if(tab.dataset.tab==='faststart'){
@@ -12049,6 +13865,7 @@ function initBoard(){
             const vc=document.getElementById('vrets-content');
             if(vc&&vc.innerHTML.trim()===''){vc.innerHTML='<div style="padding:20px;font-size:14px;color:#666;">Click <strong>\u25B6 Fetch VRETs</strong> to load.</div>';}
         }
+        sbPerf('tab:'+tab.dataset.tab);
     });
     sbApplyEosSiteGate();   // (15.51.0) hide EOS Wash tab unless the board site is KRB3
     const sup=loadSupport();Object.keys(sup).forEach(id=>{const el=document.getElementById(id);if(el)el.value=sup[id];});
@@ -12057,9 +13874,14 @@ function initBoard(){
     // ICQA GCA's is relayed from a separate tab (guided-coaching.corp.amazon.com), so
     // refresh it on a timer independent of the main "Get Data" fetch.
     fetchIcqaGCA();setInterval(fetchIcqaGCA,30000);
+    // DIOT (Weekly) comes from GM storage written by the PerfectMile collector; re-read it often so a
+    // capture in another tab shows up without clicking Get Data.
+    renderDiot();setInterval(renderDiot,15000);
     // Start period notification reminders
     requestNotificationPermission();
     startPeriodReminders();
+    sbQolInit();   // (15.68.0) QOL lifecycle
+    sbPerf('initBoard:end');
 }
 
 // ---- (15.64.0) Settings -> Day / Night Shift Schedule tables ----
@@ -12124,6 +13946,7 @@ function sbResetSchedShift(shift){
 // A stuck Snip leaves #sb-root force-sized (min-width/width 1400px, height auto) and the
 // #snip-fix <style> injected, which breaks the layout and pushes tab content below the fold.
 function resetSnipState(){
+    sbSnipDone();   // (15.68.0) QOL-CORE: clears the Snip busy flag (also via the 15 s safety timer)
     const root=document.getElementById('sb-root');
     if(root){root.style.overflow='';root.style.height='';root.style.minWidth='';root.style.width='';}
     const leftover=document.getElementById('snip-fix');
@@ -12136,9 +13959,11 @@ function resetSnipState(){
     if(btn){btn.textContent='\uD83D\uDCF7 Snip';btn.disabled=false;}
 }
 function doSnip(){
+    sbPerf('snip:start');
     if(typeof html2canvas==='undefined'){alert('Screenshot library still loading. Try again in a moment.');return;}
     // Clear any leftover state from a previous aborted capture before starting a new one.
     resetSnipState();
+    sbOverlayCloseAll(); sbSnipBusy=true; sbSnipBusyAt=Date.now(); dbg('[SB-SNIP] busy=true');   // (15.68.0) QOL-CORE
     const root=document.getElementById('sb-root');
     const btn=document.getElementById('btn-snip');
     btn.textContent='\u23F3 Capturing...';btn.disabled=true;
@@ -12158,9 +13983,9 @@ function doSnip(){
     const isDark=root.classList.contains('dark-mode');
     const style=document.createElement('style');style.id='snip-fix';
     if(isDark){
-        style.textContent='#sb-root,#sb-root *{color:#e0e0e0 !important;}#sb-root .metrics-table td[style*="background"]{color:#fff !important;}#sb-root .metrics-table td[style*="rgba(220,38,38"],#sb-root .metrics-table td[style*="rgba(244,67,54"],#sb-root .metrics-table td[style*="rgba(198,40,40"]{background:#b71c1c !important;}#sb-root .metrics-table td[style*="rgba(52,211,153"],#sb-root .metrics-table td[style*="rgba(46,204,113"]{background:rgba(46,204,113,0.45) !important;}#sb-root span[style*="background"]{color:#000 !important;}#sb-root span[style*="background"] *{color:#000 !important;}#sb-root span[style*="background"] span{color:#000 !important;}#sb-root .pct-good{color:#69f0ae !important;}#sb-root .pct-warn{color:#ffd740 !important;}#sb-root .pct-bad{color:#ff5252 !important;}#sb-root .sb-icqa-good{color:#69f0ae !important;}#sb-root .sb-icqa-bad{color:#ff8a80 !important;}#sb-root .row-fast td{color:#ffab40 !important;}#sb-root .row-rate td{color:#ffab40 !important;}#sb-root .goal-title{color:#ccc !important;}#sb-root .goal-stats{color:#e0e0e0 !important;}#sb-root .goal-stats strong{color:#fff !important;}#sb-root .fclm-timestamp{color:#aaa !important;}#sb-root .meta-text{color:#aaa !important;}#sb-root .target-input{color:#ffd740 !important;padding:4px 6px !important;font-size:13px !important;line-height:1.3 !important;}#sb-root .table-input{color:#ffd740 !important;}#sb-root .panel-title{color:#e0e0e0 !important;}#sb-root .tg-compact h4{color:#64b5f6 !important;}#sb-root .tg-compact:last-child h4{color:#69f0ae !important;}#sb-root .fixed-target{color:#69f0ae !important;}#sb-root .row-hc td{color:#aaa !important;}#sb-root .section-header h2{color:#e0e0e0 !important;}#sb-root .metrics-table .bold{color:#e0e0e0 !important;}#sb-root .nav-tab{color:#aaa !important;}#sb-root .nav-tab.active{color:#fff !important;}#sb-root .target-table td{padding:4px 6px !important;line-height:1.4 !important;color:#e0e0e0 !important;}#sb-root .topnav{background:#16213e !important;}#sb-root .metrics-section,#sb-root .goal-card,#sb-root .site-cplh-panel,#sb-root .targets-panel,#sb-root .chart-card{background:#0f3460 !important;border-top-color:#444 !important;border-right-color:#444 !important;border-bottom-color:#444 !important;}#sb-root .metrics-section.ib-section{border-left:4px solid #1565c0 !important;}#sb-root .metrics-section.ob-section{border-left:4px solid #e65100 !important;}#sb-root .metrics-section.sort-section{border-left:4px solid #000 !important;}#sb-root .metrics-section.actions-section{border-left:6px solid #146EB4 !important;}#sb-root *{animation:none !important;}#sb-root .metrics-section,#sb-root .sync-right,#sb-root .sync-right>*,#sb-root .sync-right *{opacity:1 !important;transform:none !important;}#sb-root .sync-right{position:static !important;max-height:none !important;overflow:visible !important;top:auto !important;}';
+        style.textContent='#sb-root,#sb-root *{color:#e0e0e0 !important;}#sb-root .metrics-table td[style*="background"]{color:#fff !important;}#sb-root .metrics-table td[style*="rgba(220,38,38"],#sb-root .metrics-table td[style*="rgba(244,67,54"],#sb-root .metrics-table td[style*="rgba(198,40,40"]{background:#b71c1c !important;}#sb-root .metrics-table td[style*="rgba(52,211,153"],#sb-root .metrics-table td[style*="rgba(46,204,113"]{background:rgba(46,204,113,0.45) !important;}#sb-root span[style*="background"]{color:#000 !important;}#sb-root span[style*="background"] *{color:#000 !important;}#sb-root span[style*="background"] span{color:#000 !important;}#sb-root .pct-good{color:#69f0ae !important;}#sb-root .pct-warn{color:#ffd740 !important;}#sb-root .pct-bad{color:#ff5252 !important;}#sb-root .sb-icqa-good{color:#69f0ae !important;}#sb-root .sb-icqa-bad{color:#ff8a80 !important;}#sb-root .row-fast td{color:#ffab40 !important;}#sb-root .row-rate td{color:#ffab40 !important;}#sb-root .goal-title{color:#ccc !important;}#sb-root .goal-stats{color:#e0e0e0 !important;}#sb-root .goal-stats strong{color:#fff !important;}#sb-root .fclm-timestamp{color:#aaa !important;}#sb-root .meta-text{color:#aaa !important;}#sb-root .target-input{color:#ffd740 !important;padding:4px 6px !important;font-size:13px !important;line-height:1.3 !important;}#sb-root .table-input{color:#ffd740 !important;}#sb-root .panel-title{color:#e0e0e0 !important;}#sb-root .tg-compact h4{color:#64b5f6 !important;}#sb-root .tg-compact:last-child h4{color:#69f0ae !important;}#sb-root .fixed-target{color:#69f0ae !important;}#sb-root .row-hc td{color:#aaa !important;}#sb-root .section-header h2{color:#e0e0e0 !important;}#sb-root .metrics-table .bold{color:#e0e0e0 !important;}#sb-root .nav-tab{color:#aaa !important;}#sb-root .nav-tab.active{color:#fff !important;}#sb-root .target-table td{padding:4px 6px !important;line-height:1.4 !important;color:#e0e0e0 !important;}#sb-root .topnav{background:#16213e !important;}#sb-root .metrics-section,#sb-root .goal-card,#sb-root .site-cplh-panel,#sb-root .targets-panel,#sb-root .chart-card{background:#0f3460 !important;border-top-color:#444 !important;border-right-color:#444 !important;border-bottom-color:#444 !important;}#sb-root .metrics-section.ib-section{border-left:4px solid #1565c0 !important;}#sb-root .metrics-section.ob-section{border-left:4px solid #e65100 !important;}#sb-root .metrics-section.sort-section{border-left:4px solid #000 !important;}#sb-root .metrics-section.actions-section{border-left:6px solid #146EB4 !important;}#sb-root *{animation:none !important;}#sb-root .metrics-section,#sb-root .sync-right,#sb-root .sync-right>*,#sb-root .sync-right *{opacity:1 !important;transform:none !important;}#sb-root .sync-right{position:static !important;max-height:none !important;overflow:visible !important;top:auto !important;}.sb-nosnip{display:none!important}#sb-root .sb-hr-now td,#sb-root .sb-hr-now-col{box-shadow:none!important}#sb-root .topnav :focus-visible,#sb-root :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) :focus-visible{outline:none!important}#sb-root tbody tr:hover td{box-shadow:none!important}#sb-root .fs-detail-table th{position:static!important}#sb-root *{font-variant-numeric:normal!important}';
     } else {
-        style.textContent='#sb-root,#sb-root *{color:#000 !important;}#sb-root .pct-good{color:#2e7d32 !important;}#sb-root .pct-warn{color:#e65100 !important;}#sb-root .pct-bad{color:#c62828 !important;}#sb-root .sb-icqa-good{color:#2e7d32 !important;}#sb-root .sb-icqa-bad{color:#c62828 !important;}#sb-root .row-fast td{color:#e65100 !important;}#sb-root .goal-title{color:#333 !important;}#sb-root .goal-stats{color:#333 !important;}#sb-root .goal-stats strong{color:#000 !important;}#sb-root .fclm-timestamp{color:#333 !important;}#sb-root .meta-text{color:#333 !important;}#sb-root .target-input{color:#000 !important;padding:4px 6px !important;font-size:13px !important;line-height:1.3 !important;}#sb-root .table-input{color:#000 !important;}#sb-root .panel-title{color:#333 !important;}#sb-root .tg-compact h4{color:#1565c0 !important;}#sb-root .tg-compact:last-child h4{color:#2e7d32 !important;}#sb-root .fixed-target{color:#2e7d32 !important;}#sb-root .row-hc td{color:#666 !important;}#sb-root .section-header h2{color:#000 !important;}#sb-root .metrics-table .bold{color:#000 !important;}#sb-root .nav-tab{color:#333 !important;}#sb-root .nav-tab.active{color:#fff !important;}#sb-root .target-table td{padding:4px 6px !important;line-height:1.4 !important;}#sb-root *{animation:none !important;}#sb-root .metrics-section,#sb-root .sync-right,#sb-root .sync-right>*,#sb-root .sync-right *{opacity:1 !important;transform:none !important;}#sb-root .sync-right{position:static !important;max-height:none !important;overflow:visible !important;top:auto !important;}';
+        style.textContent='#sb-root,#sb-root *{color:#000 !important;}#sb-root .pct-good{color:#2e7d32 !important;}#sb-root .pct-warn{color:#e65100 !important;}#sb-root .pct-bad{color:#c62828 !important;}#sb-root .sb-icqa-good{color:#2e7d32 !important;}#sb-root .sb-icqa-bad{color:#c62828 !important;}#sb-root .row-fast td{color:#e65100 !important;}#sb-root .goal-title{color:#333 !important;}#sb-root .goal-stats{color:#333 !important;}#sb-root .goal-stats strong{color:#000 !important;}#sb-root .fclm-timestamp{color:#333 !important;}#sb-root .meta-text{color:#333 !important;}#sb-root .target-input{color:#000 !important;padding:4px 6px !important;font-size:13px !important;line-height:1.3 !important;}#sb-root .table-input{color:#000 !important;}#sb-root .panel-title{color:#333 !important;}#sb-root .tg-compact h4{color:#1565c0 !important;}#sb-root .tg-compact:last-child h4{color:#2e7d32 !important;}#sb-root .fixed-target{color:#2e7d32 !important;}#sb-root .row-hc td{color:#666 !important;}#sb-root .section-header h2{color:#000 !important;}#sb-root .metrics-table .bold{color:#000 !important;}#sb-root .nav-tab{color:#333 !important;}#sb-root .nav-tab.active{color:#fff !important;}#sb-root .target-table td{padding:4px 6px !important;line-height:1.4 !important;}#sb-root *{animation:none !important;}#sb-root .metrics-section,#sb-root .sync-right,#sb-root .sync-right>*,#sb-root .sync-right *{opacity:1 !important;transform:none !important;}#sb-root .sync-right{position:static !important;max-height:none !important;overflow:visible !important;top:auto !important;}.sb-nosnip{display:none!important}#sb-root .sb-hr-now td,#sb-root .sb-hr-now-col{box-shadow:none!important}#sb-root .topnav :focus-visible,#sb-root :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) :focus-visible{outline:none!important}#sb-root tbody tr:hover td{box-shadow:none!important}#sb-root .fs-detail-table th{position:static!important}#sb-root *{font-variant-numeric:normal!important}';
     }
     document.head.appendChild(style);
     // (15.53.1 / 15.53.2) Textareas / inputs / selects are flattened to plain text in the html2canvas CLONE
@@ -12182,13 +14007,14 @@ function doSnip(){
             if(syncLayout){syncLayout.style.gridTemplateColumns=origStyles.sGrid;syncLayout.style.alignItems=origStyles.sAlign||'';}
             root.style.overflow='';root.style.height='';root.style.minWidth='';root.style.width='';
             canvas.toBlob(blob=>{
+                sbSnipDone();   // (15.68.0) capture finished (covers all three branches)
                 if(navigator.clipboard&&window.ClipboardItem){
-                    navigator.clipboard.write([new ClipboardItem({'image/png':blob})]).then(()=>{
-                        btn.textContent='\u2713 Copied!';setTimeout(()=>{btn.textContent='\uD83D\uDCF7 Snip';btn.disabled=false;},2000);
-                    }).catch(()=>{downloadBlob(blob);btn.textContent='\uD83D\uDCF7 Snip';btn.disabled=false;});
-                } else {downloadBlob(blob);btn.textContent='\uD83D\uDCF7 Snip';btn.disabled=false;}
+                    navigator.clipboard.write([new ClipboardItem({'image/png':blob})]).then(()=>{sbPerf('snip:copied');
+                        sbToast('Snip copied to clipboard');btn.textContent='\u2713 Copied!';setTimeout(()=>{btn.textContent='\uD83D\uDCF7 Snip';btn.disabled=false;},2000);
+                    }).catch(()=>{downloadBlob(blob);sbToast('Clipboard blocked: image downloaded');btn.textContent='\uD83D\uDCF7 Snip';btn.disabled=false;});
+                } else {downloadBlob(blob);sbToast('Image downloaded');btn.textContent='\uD83D\uDCF7 Snip';btn.disabled=false;}
             },'image/png');
-        }).catch(e=>{clearTimeout(snipSafety);try{if(document.getElementById('snip-fix'))document.head.removeChild(style);}catch(_){}if(rightPanel){rightPanel.style.position=origStyles.rPos;rightPanel.style.maxHeight=origStyles.rMax;rightPanel.style.overflow=origStyles.rOvf;rightPanel.style.top=origStyles.rTop;rightPanel.style.minHeight=origStyles.rMinH||'';}if(syncLayout){syncLayout.style.gridTemplateColumns=origStyles.sGrid;syncLayout.style.alignItems=origStyles.sAlign||'';}root.style.overflow='';root.style.height='';root.style.minWidth='';root.style.width='';console.error('Snip failed:',e);btn.textContent='\uD83D\uDCF7 Snip';btn.disabled=false;alert('Screenshot failed: '+e.message);});
+        }).catch(e=>{sbSnipDone();clearTimeout(snipSafety);try{if(document.getElementById('snip-fix'))document.head.removeChild(style);}catch(_){}if(rightPanel){rightPanel.style.position=origStyles.rPos;rightPanel.style.maxHeight=origStyles.rMax;rightPanel.style.overflow=origStyles.rOvf;rightPanel.style.top=origStyles.rTop;rightPanel.style.minHeight=origStyles.rMinH||'';}if(syncLayout){syncLayout.style.gridTemplateColumns=origStyles.sGrid;syncLayout.style.alignItems=origStyles.sAlign||'';}root.style.overflow='';root.style.height='';root.style.minWidth='';root.style.width='';console.error('Snip failed:',e);btn.textContent='\uD83D\uDCF7 Snip';btn.disabled=false;alert('Screenshot failed: '+e.message);});
     },150);
 }
 function downloadBlob(blob){
@@ -12232,6 +14058,7 @@ function reauthFclmAndRetry(){
 }
 
 async function doFetch(isRetry){
+    sbPerf('fetch:start');
     // NOTE: doFetch is also wired as a click handler, so a real click passes a PointerEvent as the
     // first arg (truthy!). Only treat it as an auto-retry when isRetry is the EXPLICIT 'reauth'
     // flag the retry path passes — otherwise a user click would be mis-detected as a retry and the
@@ -12249,7 +14076,7 @@ async function doFetch(isRetry){
     priorBBGoals.ib=0;priorBBGoals.ob=0;priorBBGoals.vret=0;   // yesterday's goals re-fetch on next Prior Day render
     const btn=document.getElementById('btn-fetch');btn.disabled=true;btn.textContent=_realRetry?'\u23F3 Retrying...':'\u23F3 Fetching...';btn.classList.add('btn-fetching');
     try{
-        const raw=await fetchAllData(config);
+        const raw=await fetchAllData(config);sbPerf('fetch:data');
         // Session-expiry detection. A stale FCLM session returns a TOTAL blackout (every report
         // empty). The old check only looked at IB stow/PPR, so it false-fired whenever stow
         // happened to be 0 for the window even though OB / EOS / LP clearly had data (session was
@@ -12293,38 +14120,22 @@ async function doFetch(isRetry){
             btn.disabled=false;btn.textContent='\u25B6 Get Data';return;
         }
         currentMetrics=processData(raw);
+        sbLastFetchAt=Date.now();   // QOL-PLANNER (15.68.1): data time shown by the Labor Planner
         renderIB(currentMetrics);renderOB(currentMetrics);renderSort(currentMetrics);renderObNtp(currentMetrics);
-        renderTargets(currentMetrics);renderCharts(currentMetrics);
+        renderTargets(currentMetrics);renderCharts(currentMetrics);sbPerf('fetch:rendered');
         currentFastStart=raw.fastStart;   // keep for re-apply after async renders settle
         renderFastStartRow(raw.fastStart,config);
         blankFuturePeriods(config);
         // Render Site CPLH: (Fluid Load Case + Fluid Load Tote + Case Transfer In + Pallet Transfer In cases) / THROUGHPUT hours
         // Uses separate 12hr window (15 min before SOS to 15 min before next shift SOS)
-        const cplhPpr=raw.cplhData?.ppr||{};
-        const stowJobs=raw.cplhData?.stow?.totalUnits||0;
-        const palletCases24=raw.cplhData?.palletStow?.palletCases||0;
-        // OB loaded piece: TO Fluid Load jobs + Transfer Out Dock pallet cases (split reports).
-        // Fall back to the legacy single obDock report if neither new report returned anything.
-        const cplhToFluid=raw.cplhData?.toFluidLoad||{};
-        const cplhToDock=raw.cplhData?.toDock||{};
-        const obDockFluid=((cplhToFluid.jobs||0)+(cplhToDock.caseUnits||0))||(raw.cplhData?.obDock?.fluidLoadJobs||0);
-        const tHrs=cplhPpr.throughputHrs||0;
-        // Sort sites: loaded totes = Fluid Load - Tote units + Palletize - Tote jobs. Loaded freight
-        // -> part of the Site CPLH loaded-volume numerator. 0 on non-sort sites. Hours (denominator)
-        // already include their hours via the PPR throughput window, so only the volume is added.
-        const cplhLoadedTotes=(cplhToFluid.fluidToteUnits||0)+(raw.cplhData?.palletizeTote?.jobs||0);
-        // OB NTP (Pack & Ship) combined jobs also feed the Site CPLH volume numerator. 0 on sites
-        // without the process. Small number, minor impact.
-        const cplhObNtp=(raw.cplhData?.obNtp?.combined||0);
-        const siteThroughputVol=obDockFluid+stowJobs+palletCases24+cplhLoadedTotes+cplhObNtp;
-        const siteCplh=tHrs>0?siteThroughputVol/tHrs:0;
+        const {vol:siteThroughputVol,hrs:tHrs,cplh:siteCplh}=sbSiteThroughput(raw.cplhData);   // (15.68.13) shared with the History tab
         setEl('site-cplh-value',siteCplh>0?fmt(siteCplh,2):'\u2014');
         // Color Site CPLH based on target
         const siteCplhTarget=parseFloat(document.getElementById('site-cplh-target')?.value)||0;
         const siteCplhEl=document.getElementById('site-cplh-value');
         if(siteCplhEl){siteCplhEl.style.color='';if(siteCplhTarget>0&&siteCplh>0){if(siteCplh>=siteCplhTarget)siteCplhEl.style.color='#2e7d32';else if(siteCplh>=siteCplhTarget*0.9)siteCplhEl.style.color='#e65100';else siteCplhEl.style.color='#c62828';}}
         setEl('site-throughput-vol',siteThroughputVol>0?fmt(siteThroughputVol):'\u2014');
-        setEl('site-throughput-hrs',tHrs>0?fmt(tHrs,2):'\u2014');
+        setEl('site-throughput-hrs',tHrs>0?fmt(tHrs,2):'\u2014');sbAsOfPanel('site-cplh-asof',sbLastFetchAt);
         // Site CPLH % to target
         if(siteCplhTarget>0&&siteCplh>0){const p=(siteCplh/siteCplhTarget)*100;const el=setEl('site-cplh-pct',fmtPct(p));setPctClass(el,p);}
         // Render ICQA section (GCA's + % to RO)
@@ -12333,6 +14144,7 @@ async function doFetch(isRetry){
         fetchIcqaDC(config);
         fetchIcqaAtlas(config);
         fetchOsCounts(config);
+        renderDiot();
         // Render TOT (Time Off Task) from separate PPR fetch (30min before SOS to 15min after EOS)
         const totHrs=raw.totPpr?.totHrs||0;
         if(totHrs>0){const hrs=Math.floor(totHrs);const mins=Math.round((totHrs-hrs)*60);setEl('tot-value',hrs+'h '+mins+'m');}else{setEl('tot-value','\u2014');}
@@ -12354,7 +14166,7 @@ async function doFetch(isRetry){
         const ibD24=raw.data24?.ibDensity24||0;
         const obD24=raw.data24?.obDensity24||0;
         setEl('bb24-ib-density',ibD24>0?fmt(ibD24,2):'\u2014');
-        setEl('bb24-ob-density',obD24>0?fmt(obD24,2):'\u2014');
+        setEl('bb24-ob-density',obD24>0?fmt(obD24,2):'\u2014');sbAsOfPanel('bb24-asof',sbLastFetchAt);
         // Fetch Learning Curve data from ADAPT
         fetchLearningCurve(config.site,'1003035','ib-lc-display'); // Stow
         fetchLearningCurve(config.site,'1003065','ob-lc-display'); // Pick
@@ -12399,6 +14211,7 @@ async function doFetch(isRetry){
             const priVis=document.getElementById('spt-prior-view')?.style.display!=='none';
             if(curVis&&dayData[0])renderDayView(0,dayData[0]);
             if(priVis&&dayData[1])renderDayView(1,dayData[1]);
+            sbPerf('lp:end');
         });
         // Retry charts if Chart.js wasn't ready yet
         if(typeof Chart==='undefined'){setTimeout(()=>{if(typeof Chart!=='undefined'&&currentMetrics)renderCharts(currentMetrics);},2000);}
@@ -12482,7 +14295,7 @@ function saveSettingsUI(){
     if(failed){sbSchedNote('\u2717 Schedule could not be saved (browser storage unavailable).',true);alert('Schedule could not be saved (browser storage unavailable).');return;}
     const msg=saved.length?'Schedule saved for '+site+' '+saved.join(' + '):'Settings saved (schedule unchanged)';
     sbSchedNote('\u2713 '+msg);
-    alert('Settings saved!\n'+msg);
+    sbToast(saved.length?'\u2713 Settings saved \u2014 '+msg:'\u2713 Settings saved');   // (15.68.8) V4: was a blocking 'Settings saved!' alert
 }
 
 // === PERIOD REMINDER NOTIFICATIONS ===
