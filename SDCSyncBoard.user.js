@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDC Sync Board
 // @namespace    https://fclm-portal.amazon.com
-// @version      15.68.22
+// @version      15.68.24
 // @description  Full shift sync board dashboard on FCLM - IB/OB/Sort metrics, CPLH, Support Teams
 // @author       snodgtyl
 // @updateURL    https://raw.githubusercontent.com/Snodgtyl/Tampermonkey-scripts/main/SDCSyncBoard.user.js
@@ -339,7 +339,7 @@ const FASTSTART_LOG_KEY='syncboard_fastStartLog_v1';
 // as the SOS / Fast Start posts (no Google, no third-party storage — Amazon-friendly). The URL is
 // baked in as the DEFAULT so tracking runs for every user with no Settings step; a Settings field
 // remains an optional per-browser override. Blank = tracking disabled. ---
-const SB_VERSION='15.68.22';   // keep in sync with the @version header; recorded on each usage ping
+const SB_VERSION='15.68.24';   // keep in sync with the @version header; recorded on each usage ping
 const METRICS_URL_KEY='syncboard_metrics_url';
 // Usage Slack webhook, lightly obfuscated (base64 of the trigger path, reassembled at runtime) so
 // it isn't a plainly-greppable URL in the shared file — NOT security, just out of plain sight.
@@ -1388,6 +1388,58 @@ function sbHistLcTotals(rows){
     (rows||[]).forEach(r=>{if(!r||!r.signal)return;t.n++;Object.keys(r).forEach(k=>{if(k==='signal'||k==='failed'||r[k]==null)return;t[k]=(t[k]||0)+(+r[k]||0);});});
     return t;
 }
+// ==== (15.68.24) History TRAINING HOURS: edit only these two tables to fix or add sources ====
+// Report key -> FCLM processId (no leading zero). Ids are from the Process dropdown of a saved KRB3 Function Rollup
+// page. '' = process id needed: that group shows '\u2014' ("source not configured yet") and nothing is fetched.
+// obDock (Transfer Out 1003021) and icqa (IC-QA-CS 1003030) are not listed: History already fetches them.
+const SB_TRAIN_REPORTS={trainStowSpt:'1003017',trainTiSpt:'1003020',trainToSpt:'1785144518570',trainRcSort:'1003009',trainRcSortSpt:'1785143618796'};
+// Groups: reports searched (a function counts once, from the first report that has it) and function names
+// (matched by sbTrainNorm: case, spaces and punctuation ignored; Ambassador / Ambssdr / Ambsdr are the same).
+const SB_TRAIN_GROUPS=[
+    {key:'ib',label:'Inbound training',src:'Stow to Prime Spt (1003017) + Transfer In Support (1003020)',reports:['trainStowSpt','trainTiSpt'],fns:['Transfer In Training','TransferIn Kaizen','Transfer In Ambssdr','Stow PIT Trainer']},
+    {key:'da',label:'DA training',src:'Transfer Out Support (1785144518570) + Transfer Out (1003021)',reports:['trainToSpt','obDock'],fns:['TransferOut Training','Transfer Out Kaizen','Transfer QA','Transfer Out Ambssdr']},
+    {key:'sort',label:'RC Sort training',src:'RC Sort (1003009) + RC Sort Support (1785143618796); sort sites only',reports:['trainRcSort','trainRcSortSpt'],sortOnly:true,fns:['RC Sort Training','RC Sort Ambassador']},
+    {key:'icqa',label:'ICQA training',src:'IC-QA-CS (1003030)',reports:['icqa'],fns:['ICQA Training']}];
+const SB_HIST_TRAIN_OF=['obDock','icqa'];   // already-fetched History reports also read for training functions
+function sbTrainNorm(s){return String(s||'').toLowerCase().replace(/amb(?:a?ss?a?d(?:o|e)?r)/g,'ambssdr').replace(/[^a-z0-9]/g,'');}
+// Every function's Total row Total Paid Hours in a Function Rollup page: {normName:{name,hrs}}. Function name = its
+// link text (employee links are skipped); first Total row per function wins; the report grand Total is skipped.
+function sbFnAllFunctionHours(html){
+    const {doc,tr}=fnRollupTotalNums(html),out={};
+    const hrsOf=row=>{const r=sbFnReadRow(row);if(r.roles.hours!=null)return +r.roles.hours||0;const rn=sbFnRowNums(row);return rn.length?rn[0]:0;};
+    const isTotal=row=>row.querySelectorAll('td.numeric').length>0&&Array.from(row.querySelectorAll('th,td')).some(td=>td.textContent.trim()==='Total');
+    let cur='';
+    if(doc)for(const row of Array.from(doc.querySelectorAll('tr'))){
+        const a=row.querySelector('a');const href=a&&a.getAttribute?String(a.getAttribute('href')||''):'';
+        if(a&&href.indexOf('employeeId=')===-1){const n=a.textContent.trim();if(n)cur=n;}
+        if(row===tr||!isTotal(row))continue;
+        if(cur){const k=sbTrainNorm(cur);if(k&&!out[k])out[k]={name:cur,hrs:Math.round(hrsOf(row)*100)/100};}
+        cur='';
+    }
+    return out;
+}
+// Sort site = the board's own Sync detection (sort report units or hours > 0 after Get Data); unknown -> true.
+function sbHistSortSite(){try{const f=currentMetrics&&currentMetrics.sort&&currentMetrics.sort.full;if(!f)return true;return(f.totalUnits>0)||(f.directHours>0);}catch(e){return true;}}
+// Extra report keys a History shift fetch needs for training (configured ids only; RC Sort only on sort sites).
+function sbHistTrainKeys(sortSite){const k=new Set();SB_TRAIN_GROUPS.forEach(g=>{if(g.sortOnly&&!sortSite)return;g.reports.forEach(r=>{if(SB_TRAIN_REPORTS[r])k.add(r);});});return[...k];}
+// One shift: {signal, tot, groups:{key:{tot,fns[]}|{na}|{cfg:false}|{fail}}}. tot null when any shown group is
+// not configured or failed ('\u2014'); a function missing from a loaded report = 0.
+function sbHistSummarizeTraining(res,fail,sortSite){
+    const f=fail||[],bad=k=>f.indexOf(k)!==-1||f.indexOf('all')!==-1;
+    const out={signal:false,groups:{},tot:0};let ok=true;
+    SB_TRAIN_GROUPS.forEach(g=>{
+        if(g.sortOnly&&!sortSite){out.groups[g.key]={na:true};return;}
+        if(g.reports.some(k=>SB_TRAIN_REPORTS[k]==='')){out.groups[g.key]={cfg:false};ok=false;return;}
+        if(g.reports.some(k=>bad(k)||!(res&&res[k]&&res[k].train))){out.groups[g.key]={fail:true};ok=false;return;}
+        const fns=g.fns.map(n=>{const key=sbTrainNorm(n);let v=null;g.reports.forEach(k=>{const e=res[k].train[key];if(!e)return;
+            if(v==null)v=e.hrs;else if(Math.abs(e.hrs-v)>0.01)console.warn('[SB-TRAIN] '+n+' found in two reports ('+v+' / '+e.hrs+'); counted once');});
+            return v==null?0:v;});
+        const t=Math.round(fns.reduce((a,b)=>a+b,0)*100)/100;
+        out.groups[g.key]={fns,tot:t};out.tot+=t;out.signal=true;
+    });
+    out.tot=ok?Math.round(out.tot*100)/100:null;
+    return out;
+}
 // (15.68.20) Total Paid Hours of a BUCKET: every function in a Function Rollup page whose name matches re, each
 // counted once from its Total row's Total Paid Hours (grid/header reader; first numeric with blanks kept as the
 // fallback). The function name is the link text of its first row; a Total row closes it. The report grand
@@ -1603,15 +1655,18 @@ async function fetchPeriod(site,startDate,sched,opt){
     // (15.68.18) History HOURS: Admin/HR/IT and Temporary light duty, only when opt.only asks for them.
     if(opt&&Array.isArray(opt.only)&&opt.only.indexOf('adminHr')!==-1)urls.adminHr=buildFnUrl(site,PROCESS_IDS.adminHr,sDate,sh,sm,eDate,eh,em);
     if(opt&&Array.isArray(opt.only)&&opt.only.indexOf('tld')!==-1)urls.tld=buildFnUrl(site,PROCESS_IDS.tld,sDate,sh,sm,eDate,eh,em);
+    // (15.68.24) History training reports, only when opt.only asks for them.
+    const TRR=typeof SB_TRAIN_REPORTS==='object'?SB_TRAIN_REPORTS:{};
+    if(opt&&Array.isArray(opt.only))Object.keys(TRR).forEach(k=>{if(TRR[k]&&opt.only.indexOf(k)!==-1)urls[k]=buildFnUrl(site,TRR[k],sDate,sh,sm,eDate,eh,em);});
     if(opt&&Array.isArray(opt.only))Object.keys(urls).forEach(k=>{if(opt.only.indexOf(k)===-1)delete urls[k];});
     const res={};
     // Dispatch each report to its parser. PPR uses parsePPR; the split TO reports use their own
     // parsers; everything else (incl. each sort_* path) uses the generic fn-rollup parser.
-    const parseFor=(k,h)=>{if(k==='ppr')return parsePPR(h);if(k==='toFluidLoad')return parseToFluidLoad(h);if(k==='toDock')return parseToDock(h);if(k==='palletizeTote')return parsePalletizeTote(h);if(k==='obNtp')return parseObNtp(h);if(k==='icqa')return calcDCPercent(h);if(k==='caseStowReserve')return parseCaseStowReserve(h);if(k==='adminHr')return parseAdminHrHours(h);if(k==='tld')return parseTldHours(h);
+    const parseFor=(k,h)=>{if(k==='ppr')return parsePPR(h);if(k==='toFluidLoad')return parseToFluidLoad(h);if(k==='toDock')return parseToDock(h);if(k==='palletizeTote')return parsePalletizeTote(h);if(k==='obNtp')return parseObNtp(h);if(k==='icqa')return calcDCPercent(h);if(k==='caseStowReserve')return parseCaseStowReserve(h);if(k==='adminHr')return parseAdminHrHours(h);if(k==='tld')return parseTldHours(h);if(TRR[k]!==undefined)return{train:sbFnAllFunctionHours(h)};
         if(k==='sort_rcSortSupport'){const base=parseFnRollup(h);base.totes=parseToteWrangled(h);return base;}
         return parseFnRollup(h);};
     const emptyFor=(k)=>{if(k==='caseStowReserve')return{jobs:null};if(k==='icqa')return{dcHours:0,totalHours:0,pct:0};if(k==='ppr')return{ibPlannedHrs:0,ibActualHrs:0,obPlannedHrs:0,obActualHrs:0,daTransferHrs:0,daTransferPlan:0,caseStowReserveHrs:0,throughputVol:0,throughputHrs:0,totHrs:0};if(k==='toFluidLoad')return{jobs:0,caseUnits:0,eachUnits:0,jph:0,fluidToteUnits:0,directHours:0,headcount:0};if(k==='toDock')return{caseUnits:0,palletUnits:0,jobs:0,directHours:0,headcount:0};if(k==='palletizeTote')return{jobs:0,directHours:0,headcount:0};if(k==='obNtp')return{packed:0,shipped:0,combined:0,directHours:0,rate:0,headcount:0};return{totalUnits:0,directHours:0,rate:0,headcount:0};};
-    await Promise.all(Object.entries(urls).map(async([k,u])=>{try{const h=await fetchHTML(u);res[k]=parseFor(k,h);if(opt&&Array.isArray(opt.lcRows)&&opt.lcRows.indexOf(k)!==-1){try{res[k].lcRows=sbParseFnAssocRows(h);}catch(pe){res[k].lcRows=null;}}}catch(e){console.warn('[SB]',k,e.message);res[k]=emptyFor(k);if(opt&&opt.fail)opt.fail.push(k);}}));
+    await Promise.all(Object.entries(urls).map(async([k,u])=>{try{const h=await fetchHTML(u);res[k]=parseFor(k,h);if(opt&&Array.isArray(opt.trainOf)&&opt.trainOf.indexOf(k)!==-1){try{res[k].train=sbFnAllFunctionHours(h);}catch(te){}}if(opt&&Array.isArray(opt.lcRows)&&opt.lcRows.indexOf(k)!==-1){try{res[k].lcRows=sbParseFnAssocRows(h);}catch(pe){res[k].lcRows=null;}}}catch(e){console.warn('[SB]',k,e.message);res[k]=emptyFor(k);if(opt&&opt.fail)opt.fail.push(k);}}));
     res.sort=aggregateSort(res);
     return res;
 }
@@ -1655,7 +1710,7 @@ async function fetchPeriod(site,startDate,sched,opt){
 const SB_HIST_PREFIX='sb_hist_v1_';
 const SB_HIST_REPORTS=['ppr','stow','palletStow','pick','obDock','toFluidLoad','toDock','palletizeTote','icqa','caseStowReserve','adminHr','tld'];   // (15.68.18) + HOURS reports   // (15.68.12) + DA | NTP; (15.68.16) + ICQA Function Rollup (DC%); (15.68.17) + Case Stow to Reserve
 const SB_HIST_SITE_REPORTS=['ppr','stow','palletStow','toFluidLoad','toDock','obDock','palletizeTote','obNtp'];   // (15.68.13) what sbSiteThroughput reads
-const SB_HIST_CONCURRENCY=2;   // shifts in flight at once; x(12 shift + 8 Site CPLH window) reports = at most 40 FCLM requests
+const SB_HIST_CONCURRENCY=2;   // shifts in flight at once; x(12 + up to 5 training shift + 8 Site CPLH window) reports = at most 50 FCLM requests
 let sbHistGen=0,sbHistBusy=false;
 // (15.68.13) 'current' (Sunday to now, the default) or 'prior' (the full previous Sun..Sat week). Memory only.
 let sbHistWeek='current';
@@ -1776,11 +1831,11 @@ function sbHistCacheGet(s){
     try{
         const raw=localStorage.getItem(key);if(!raw)return null;
         const e=JSON.parse(raw);
-        if(e&&e.v===9&&e.sum&&e.sum.lc&&e.start===s.start.getTime()&&e.end===s.end.getTime()&&e.sum&&e.sum.da&&e.sum.site&&e.sum.icqa&&e.sum.hours&&sbHistAny(e.sum))return e.sum;   // (15.68.20) v8 = HOURS with the SFT_ / LN_ / TLD buckets
+        if(e&&e.v===10&&e.sum&&e.sum.lc&&e.sum.train&&e.start===s.start.getTime()&&e.end===s.end.getTime()&&e.sum&&e.sum.da&&e.sum.site&&e.sum.icqa&&e.sum.hours&&sbHistAny(e.sum))return e.sum;   // (15.68.20) v8 = HOURS with the SFT_ / LN_ / TLD buckets
     }catch(err){try{localStorage.removeItem(key);}catch(e2){}}
     return null;
 }
-function sbHistCachePut(s,sum){try{localStorage.setItem(sbHistKey(s.site,s.iso,s.type),JSON.stringify({v:9,start:s.start.getTime(),end:s.end.getTime(),at:Date.now(),sum:sum}));}catch(e){}}
+function sbHistCachePut(s,sum){try{localStorage.setItem(sbHistKey(s.site,s.iso,s.type),JSON.stringify({v:10,start:s.start.getTime(),end:s.end.getTime(),at:Date.now(),sum:sum}));}catch(e){}}
 // Runs worker(item) over items with at most limit running at once.
 async function sbHistPool(items,limit,worker){
     let i=0;
@@ -1807,6 +1862,25 @@ function sbHistReset(){
     const btn=document.getElementById('btn-fetch-history');
     if(btn){btn.disabled=false;btn.textContent='\u25B6 Fetch History';btn.classList.remove('btn-fetching');}
     if(document.getElementById('tab-history')?.classList.contains('active'))sbHistPrompt();
+}
+// (15.68.23) History LC rows: one parent row (department LC total) and its child rows (LC1..LC5, unknown).
+// Keys are the 15.68.21 lcGet keys (ib|da + 1..5|unk|tot), so the numbers are the old section's numbers.
+function sbHistLcBlockRows(d){
+    return[{key:d+'tot',child:false,unk:false}].concat([1,2,3,4,5].map(l=>({key:d+l,child:true,unk:false,lvl:l})),[{key:d+'unk',child:true,unk:true}]);
+}
+// Open/closed per department, one small preference key (not sb_hist_v1_, so the weekly prune never touches it).
+const SB_HIST_LC_PREF='sb_hist_lc_open';
+function sbHistLcPrefGet(){try{const v=JSON.parse(localStorage.getItem(SB_HIST_LC_PREF)||'{}');return{ib:!!(v&&v.ib===true),da:!!(v&&v.da===true),tr:!!(v&&v.tr===true)};}catch(e){return{ib:false,da:false,tr:false};}}   // (15.68.24) + tr (Training hrs)
+function sbHistLcPrefSet(d,open){const p=sbHistLcPrefGet();if(d!=='ib'&&d!=='da'&&d!=='tr')return p;p[d]=!!open;try{localStorage.setItem(SB_HIST_LC_PREF,JSON.stringify(p));}catch(e){}return p;}
+// Click on a parent row arrow: show/hide the rendered child rows only (no fetch, no re-render, no ping, no timer).
+function sbHistLcOnClick(e){
+    const b=e.target&&e.target.closest?e.target.closest('.sb-hist-lc-tog'):null;if(!b)return;
+    const d=b.getAttribute('data-sb-lc'),open=b.getAttribute('aria-expanded')!=='true';
+    sbHistLcPrefSet(d,open);
+    b.setAttribute('aria-expanded',String(open));
+    const a=b.querySelector('.sb-hist-lc-arr');if(a)a.textContent=open?'\u25BE':'\u25B8';
+    const root=document.getElementById('hist-content');
+    if(root)root.querySelectorAll('tr[data-sb-lc-dep="'+d+'"]').forEach(tr=>{tr.hidden=!open;});
 }
 // (15.68.22) Small inline SVG over a History shift column header: sun for Days, moon for Nights. Colors come from
 // CSS (.sb-hist-ic-sun / .sb-hist-ic-moon) so light and dark mode each get a readable shade. Decorative: aria-hidden.
@@ -1894,28 +1968,50 @@ function sbHistRender(site,shifts,sums){
         const tag=s.state==='live'?'<br><span class="sb-hist-live">in progress</span>':(s.state==='future'?'<br><span class="sb-hist-ns">not started</span>':'');
         return'<th'+(s.state==='live'?' class="sb-hist-live-col"':'')+' title="'+sbEsc(sbEosShiftLabel({type:s.type,startDate:s.start,endDate:s.end}))+' (local time)">'+sbHistShiftIcon(s.type)+'<br>'+DOW[s.dow]+' '+md(s)+'<br>'+s.type+tag+'</th>';   // (15.68.22) icon
     }).join('')+'<th class="sb-hist-wtd" title="Sum of the shifts with data. Rate, CPLH and Density are computed from the summed volume, jobs, units and hours, never by averaging the shift values.">Week to Date</th></tr>';
-    const body=(rows,get,tot)=>rows.map(([label,k,d,tip])=>{
+    // (15.68.23) one table row: trAttr (class/data/hidden), the label cell html, the shift cells and Week to Date.
+    const rowTr=(trAttr,labelTd,get,k,d,tot)=>{
         const w=tot.n>0?val(tot,k,d):null;
-        return'<tr><td class="bold" title="'+tip+'">'+label+'</td>'+shifts.map(s=>cell(get,s,k,d)).join('')+
+        return'<tr'+trAttr+'>'+labelTd+shifts.map(s=>cell(get,s,k,d)).join('')+
             '<td class="sb-hist-wtd'+(w===null?' sb-hist-na':'')+'">'+(w===null?D:w)+'</td></tr>';
-    }).join('');
+    };
+    const body=(rows,get,tot)=>rows.map(([label,k,d,tip])=>rowTr('','<td class="bold" title="'+tip+'">'+label+'</td>',get,k,d,tot)).join('');
+    // (15.68.23) LC rows under Total Hours: parent (dept LC total, arrow button) + hidden-by-default children.
+    const lcTot=sbHistLcTotals(shifts.map(lcGet)),lcOpen=sbHistLcPrefGet();
+    // (15.68.24) Training hrs (parent, collapsible) -> group rows -> function rows; then Learning + Training hrs.
+    const trainGet=s=>{const r=sums.get(s);if(!r)return r;const T=r.train,o={signal:!!(T&&T.signal),failed:r.failed};o.trtot=T?T.tot:null;
+        SB_TRAIN_GROUPS.forEach(g=>{const G=T&&T.groups[g.key];o['tr_'+g.key]=(G&&G.tot!=null)?G.tot:null;g.fns.forEach((n,i)=>{o['tr_'+g.key+'_'+i]=(G&&G.fns)?G.fns[i]:null;});});
+        const ln=r.hours?r.hours.lrn:null;o.lrntr=(ln!=null&&o.trtot!=null)?Math.round((ln+o.trtot)*100)/100:null;return o;};
+    const trTot=sbHistLcTotals(shifts.map(trainGet));
+    const trShown=g=>!(g.sortOnly&&shifts.some(s=>{const r=sums.get(s);return r&&r.train&&r.train.groups[g.key]&&r.train.groups[g.key].na;}));
+    const trainBlock=()=>{const open=!!lcOpen.tr,hid=open?'':' hidden',G=SB_TRAIN_GROUPS.filter(trShown);
+        const all=G.map(g=>g.label+': '+g.fns.join(', ')).join('; ');
+        let h=rowTr(' class="sb-hist-lc-parent"','<td class="bold" title="Training hrs = Total Paid Hours of department trainer, kaizen and ambassador functions ('+sbEsc(all)+'). Separate from Learning hrs (Admin/HR/IT LN_). Week to Date = sum of the shifts."><button type="button" class="sb-hist-lc-tog" data-sb-lc="tr" aria-expanded="'+open+'" aria-label="Training hours by group"><span class="sb-hist-lc-arr" aria-hidden="true">'+(open?'\u25BE':'\u25B8')+'</span></button>Training hrs</td>',trainGet,'trtot',2,trTot);
+        G.forEach(g=>{const nc=g.reports.some(k=>SB_TRAIN_REPORTS[k]==='');
+            h+=rowTr(' class="sb-hist-lc-child" data-sb-lc-dep="tr"'+hid,'<td title="'+sbEsc(nc?'source not configured yet':g.src+': '+g.fns.join(' + '))+'">'+g.label+'</td>',trainGet,'tr_'+g.key,2,trTot);
+            g.fns.forEach((n,i)=>{h+=rowTr(' class="sb-hist-lc-child sb-hist-tr-fn" data-sb-lc-dep="tr"'+hid,'<td title="'+sbEsc(nc?'source not configured yet':n+' Total Paid Hours ('+g.src+')')+'">'+sbEsc(n)+'</td>',trainGet,'tr_'+g.key+'_'+i,2,trTot);});
+        });
+        return h+rowTr('','<td class="bold" title="Learning hrs + Training hrs (different reports and functions, nothing counted twice).">Learning + Training hrs</td>',trainGet,'lrntr',2,trTot);};
+    const lcTip=k=>{const r=LC_ROWS.find(x=>x[1]===k);return r?r[3]:'';};
+    const lcBlock=(d,name)=>{const open=!!lcOpen[d];return sbHistLcBlockRows(d).map(x=>{
+        if(!x.child)return rowTr(' class="sb-hist-lc-parent"','<td class="bold" title="Paid hours by learning-curve level (same levels as the Sync tab LC mix)"><button type="button" class="sb-hist-lc-tog" data-sb-lc="'+d+'" aria-expanded="'+open+'" aria-label="'+name+' LC levels"><span class="sb-hist-lc-arr" aria-hidden="true">'+(open?'\u25BE':'\u25B8')+'</span></button>'+name+' LC hrs</td>',lcGet,x.key,2,lcTot);
+        return rowTr(' class="sb-hist-lc-child'+(x.unk?' sb-hist-lc-unk':'')+'" data-sb-lc-dep="'+d+'"'+(open?'':' hidden'),'<td title="'+lcTip(x.key)+'">'+name+' '+(x.unk?'LC unknown':'LC'+x.lvl)+'</td>',lcGet,x.key,2,lcTot);
+    }).join('');};
     const span=shifts.length?md(shifts[0])+' \u2013 '+md(shifts[shifts.length-1]):'';
     el.innerHTML='<section class="metrics-section ib-section"><div class="section-header"><h2>INBOUND | NTP</h2>'+
         '<span class="sb-hist-note">Week of '+span+' \u00b7 shift times in your computer\u2019s local time</span></div>'+
-        '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+body(IB_ROWS,ibGet,sbHistTotals(shifts.map(ibGet)))+'</tbody></table></div></section>'+
+        '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+(()=>{const t=sbHistTotals(shifts.map(ibGet)),cut=IB_ROWS.findIndex(r=>r[0]==='Total Hours')+1;return body(IB_ROWS.slice(0,cut),ibGet,t)+lcBlock('ib','Stow')+body(IB_ROWS.slice(cut),ibGet,t);})()+'</tbody></table></div></section>'+
         '<section class="metrics-section ob-section"><div class="section-header"><h2'+sbGlossTip('DA')+'>DA | NTP</h2></div>'+
-        '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+body(DA_ROWS,daGet,sbHistDaTotals(shifts.map(daGet)))+'</tbody></table></div></section>'+
+        '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+body(DA_ROWS,daGet,sbHistDaTotals(shifts.map(daGet)))+lcBlock('da','Pick')+'</tbody></table></div></section>'+
         '<section class="metrics-section sb-hist-site"><div class="section-header"><h2>SITE</h2></div>'+
         '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+body(SITE_ROWS,siteGet,sbHistSiteTotals(shifts.map(siteGet)))+'</tbody></table></div></section>'+
-        '<section class="metrics-section sb-hist-icqa"><div class="section-header"><h2'+sbGlossTip('ICQA')+'>ICQA</h2></div>'+
+        '<section class="metrics-section sb-hist-icqa"><div class="section-header"><h2'+sbGlossTip('ICQA')+'>ICQA</h2>'+(roT>0?'':'<span class="sb-hist-note">Click Get Data once to load the RO target and show RO %.</span>')+'</div>'+
         '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+icqaBody()+'</tbody></table></div></section>'+
         '<section class="metrics-section sb-hist-hours"><div class="section-header"><h2>HOURS</h2></div>'+
-        '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+body(HOURS_ROWS,hoursGet,sbHistHoursTotals(shifts.map(hoursGet)))+'</tbody></table></div></section>'+
-        '<section class="metrics-section sb-hist-hours"><div class="section-header"><h2>LEARNING CURVE HOURS</h2></div>'+
-        '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+body(LC_ROWS,lcGet,sbHistLcTotals(shifts.map(lcGet)))+'</tbody></table></div></section>';
+        '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+(()=>{const t=sbHistHoursTotals(shifts.map(hoursGet)),cut=HOURS_ROWS.findIndex(r=>r[0]==='Learning hrs')+1;return body(HOURS_ROWS.slice(0,cut),hoursGet,t)+trainBlock()+body(HOURS_ROWS.slice(cut),hoursGet,t);})()+'</tbody></table></div></section>';   // (15.68.23) LC rows moved into INBOUND / DA; (15.68.24) + Training
     // (15.68.16) % to RO colors: the panel's own setPctClass thresholds (rows without lowerIsBetter; none today).
     el.querySelectorAll('td[data-sb-ro]').forEach(td=>setPctClass(td,parseFloat(td.getAttribute('data-sb-ro'))));
     // (15.68.22) Days / Nights column tint: column i+1 of every row is shift i (column 0 = Metric, last = Week to Date).
+    if(!el._sbLcWired){el._sbLcWired=true;el.addEventListener('click',sbHistLcOnClick);}   // (15.68.23) once per #hist-content; removed with the board
     el.querySelectorAll('.sb-hist-table tr').forEach(tr=>{const c=tr.cells;shifts.forEach((s,i)=>{const td=c[i+1];if(td)td.classList.add(s.type==='Nights'?'sb-hist-n':'sb-hist-d');});});
 }
 // The History fetch button. Completed shifts come from the cache when present; the rest are fetched
@@ -1940,11 +2036,11 @@ async function sbHistLoad(){
         const todo=started.filter(s=>!sums.has(s));
         await sbHistPool(todo,SB_HIST_CONCURRENCY,async s=>{
             if(!live())return;
-            const fail=[],failS=[];let res={};   // (15.68.18) failS = the shift fetch's own failures (HOURS)
+            const fail=[],failS=[];let res={};const sortSite=sbHistSortSite(),trKeys=sbHistTrainKeys(sortSite);   // (15.68.24)   // (15.68.18) failS = the shift fetch's own failures (HOURS)
             let siteRes={};   // (15.68.13) Site CPLH window, fetched alongside the shift reports
-            try{[res,siteRes]=await Promise.all([fetchPeriod(site,s.start,s.sched.full,{only:SB_HIST_REPORTS,fail:failS,lcRows:['stow','pick']}),fetchPeriod(site,s.start,sbSiteCplhSched(s.sched),{only:SB_HIST_SITE_REPORTS,fail:fail})]);}catch(e){fail.push('all');failS.push('all');}
+            try{[res,siteRes]=await Promise.all([fetchPeriod(site,s.start,s.sched.full,{only:SB_HIST_REPORTS.concat(trKeys),fail:failS,lcRows:['stow','pick'],trainOf:SB_HIST_TRAIN_OF}),fetchPeriod(site,s.start,sbSiteCplhSched(s.sched),{only:SB_HIST_SITE_REPORTS,fail:fail})]);}catch(e){fail.push('all');failS.push('all');}
             fail.push(...failS);
-            const sum=sbHistSummarize(res);sum.site=sbHistSummarizeSite(siteRes);sum.hours=sbHistSummarizeHours(res,failS);sum.failed=fail.length>0;
+            const sum=sbHistSummarize(res);sum.site=sbHistSummarizeSite(siteRes);sum.hours=sbHistSummarizeHours(res,failS);sum.train=sbHistSummarizeTraining(res,failS,sortSite);sum.failed=fail.length>0;
             try{sum.lc=live()?await sbHistLcHours(site,s,res,failS):{signal:false};}catch(e){console.warn('[SB-HIST-LC] failed',e);sum.lc={signal:false,adaptFailed:1};}   // (15.68.21)
             ["stow","pick"].forEach(k=>{if(res[k])delete res[k].lcRows;});   // employee rows are not kept
             if(sum.failed)failed++;
@@ -9289,6 +9385,13 @@ function buildCSS2(){return `
 #tab-history .sb-hist-table .sb-hist-ic{display:inline-block;vertical-align:middle;}
 #tab-history .sb-hist-table .sb-hist-ic-sun{fill:#e69500;stroke:#e69500;}
 #tab-history .sb-hist-table .sb-hist-ic-moon{fill:#546e7a;stroke:#546e7a;}
+/* (15.68.23) History LC rows: arrow button, indented children, muted unknown. Text only; tints and icons unchanged. */
+#tab-history .sb-hist-table .sb-hist-lc-tog{border-width:0;background:transparent;color:inherit;font:inherit;cursor:pointer;padding:0 4px 0 0;line-height:1;}
+#tab-history .sb-hist-table tr[hidden]{display:none;}
+#tab-history .sb-hist-table tr.sb-hist-lc-child td:first-child{padding-left:24px;font-weight:400;}
+#tab-history .sb-hist-table tr.sb-hist-tr-fn td:first-child{padding-left:40px;font-size:11px;}   /* (15.68.24) training function rows */
+#tab-history .sb-hist-table tr.sb-hist-lc-unk td{color:#888;}
+#sb-root.dark-mode #tab-history .sb-hist-table tr.sb-hist-lc-unk td{color:#999!important;}
 #sb-root.dark-mode #tab-history .sb-hist-table .sb-hist-ic-sun{fill:#ffca28;stroke:#ffca28;}
 #sb-root.dark-mode #tab-history .sb-hist-table .sb-hist-ic-moon{fill:#90caf9;stroke:#90caf9;}
 /* (15.68.13) History SITE section: the board's Site accent (green, as the Site card in Shift Plan Targets). */
