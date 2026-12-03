@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDC Sync Board
 // @namespace    https://fclm-portal.amazon.com
-// @version      15.68.17
+// @version      15.68.18
 // @description  Full shift sync board dashboard on FCLM - IB/OB/Sort metrics, CPLH, Support Teams
 // @author       snodgtyl
 // @updateURL    https://raw.githubusercontent.com/Snodgtyl/Tampermonkey-scripts/main/SDCSyncBoard.user.js
@@ -253,7 +253,8 @@ try{localStorage.removeItem(SB_EOS_SHIFT_MODE_KEY);}catch(e){}   // (15.62.0) dr
 // (15.60.0) ICQA "current week" rolls to the new Sun-Sat week only at Sunday 08:00 local, so the
 // Saturday-night shift (which ends Sunday morning) stays in the week it started in.
 const SB_ICQA_WEEK_ROLL_HOUR = 8;
-const PROCESS_IDS = { stow:'1003035', palletStow:'1003041', pick:'1003065', sort:'1003009', obDock:'1003021', icqa:'1003030', vretPack:'1003056', vretPick:'1003034', rsr:'01003012', caseStowReserve:'1002968',   // (15.68.17) tracked-only row
+const PROCESS_IDS = { stow:'1003035', palletStow:'1003041', pick:'1003065', sort:'1003009', obDock:'1003021', icqa:'1003030', vretPack:'1003056', vretPick:'1003034', rsr:'01003012', caseStowReserve:'1002968', adminHr:'1002960', tld:'1762427661294',   // (15.68.18) History HOURS (no leading zero)
+      // (15.68.17) tracked-only row
     // OB NTP (Pack & Ship area, processId 1002991): actual-only metric, no plan. We read ItemPacked
     // Jobs (tfoot idx1) + ItemShipped Jobs (tfoot idx7) + Total Paid Hours (idx0). Combined jobs
     // (packed+shipped) feed the Site CPLH volume numerator. Sites without this report -> 0 (hidden).
@@ -338,7 +339,7 @@ const FASTSTART_LOG_KEY='syncboard_fastStartLog_v1';
 // as the SOS / Fast Start posts (no Google, no third-party storage — Amazon-friendly). The URL is
 // baked in as the DEFAULT so tracking runs for every user with no Settings step; a Settings field
 // remains an optional per-browser override. Blank = tracking disabled. ---
-const SB_VERSION='15.68.17';   // keep in sync with the @version header; recorded on each usage ping
+const SB_VERSION='15.68.18';   // keep in sync with the @version header; recorded on each usage ping
 const METRICS_URL_KEY='syncboard_metrics_url';
 // Usage Slack webhook, lightly obfuscated (base64 of the trigger path, reassembled at runtime) so
 // it isn't a plainly-greppable URL in the shared file — NOT security, just out of plain sight.
@@ -1300,6 +1301,24 @@ function parseToDock(html){
     if(caseUnits>0||palletUnits>0)dbg('[SB-TO dock] pallets='+palletUnits+' cases='+caseUnits+' jobs='+jobs+' hrs='+paidHours+' hc='+headcount);
     return{caseUnits,palletUnits,jobs,directHours:paidHours,headcount};
 }
+// (15.68.18) Total Paid Hours of named functions in a Function Rollup page: each function's "Total" size row
+// (sbFnBlockTotalRow: matched by function NAME, never by row position), its Total Paid Hours column by header
+// on the table grid (sbFnReadRow; a TOTAL label wins), else the first numeric cell with blanks kept.
+// specs = {key: RegExp}. A function not in the report = 0.
+function parseFnHoursByName(html,specs){
+    const {doc}=fnRollupTotalNums(html),out={};
+    Object.keys(specs||{}).forEach(k=>{
+        const row=sbFnBlockTotalRow(doc,specs[k]);let h=0,how='missing';
+        if(row){const r=sbFnReadRow(row);if(r.roles.hours!=null){h=r.roles.hours;how='header';}else{const rn=sbFnRowNums(row);h=rn.length?rn[0]:0;how='first numeric';}}
+        out[k]=Math.round((+h||0)*100)/100;
+        dbg('[SB-HRS] '+k+' '+how+' => '+out[k]);
+    });
+    return out;
+}
+// Admin/HR/IT (1002960): only these two functions (not Floor Sfty Inspec or WW_Huddle).
+const SB_HIST_ADMIN_FNS={safety:/^\s*SFT_SAFETY_STAFF\b/i,learning:/^\s*LN_LEARNING_STAFF\b/i};
+// Temporary light duty (1762427661294): the "TLD assignment" function.
+const SB_HIST_TLD_FNS={tld:/^\s*TLD\b/i};
 // (15.68.17) "Case Stow To Reserve" (processId 1002968). TRACKED ONLY: shown on its own row, never added to
 // any volume, rate, hours, CPLH, goal or alert. Value = the Total row's CaseStowed Jobs, read by header on
 // the table grid (sbFnReadRow, blank-cell safe); a blank Jobs falls back to Case UNIT; EACH UNIT is never used.
@@ -1343,7 +1362,17 @@ function parsePPR(html){
     if(totHrs===0){for(const row of rows){const cells=row.querySelectorAll('td,th');for(let ci=0;ci<cells.length;ci++){const ct=cells[ci].textContent.trim();if(ct==='Time Off Task'){const hrsCell=row.querySelector('td.actualTimeSeconds')||row.querySelector('td.numeric.actualTimeSeconds');if(hrsCell){const div=hrsCell.querySelector('div.original');const txt=(div?div.textContent:hrsCell.textContent).trim().replace(/,/g,'');totHrs=parseFloat(txt)||0;}break;}}if(totHrs>0)break;}}
     // IC/QA/CS row (ICQA RO Rate) — same row shown on the Standard PPR report
     const icqa=parseICQARow(doc);
-    return{ibPlannedHrs:ibPlan,ibActualHrs:ibAct,obPlannedHrs:obPlan,obActualHrs:obAct,daTransferHrs,daTransferPlan,caseStowReserveHrs,throughputVol,throughputHrs,totHrs,icqaVol:icqa.vol,icqaHrs:icqa.hrs,icqaRate:icqa.rate};
+    const onboardingHrs=sbPprRowActualHrs(doc,'ppr.detail.support.support.onBoarding');   // (15.68.18) History HOURS only
+    return{ibPlannedHrs:ibPlan,ibActualHrs:ibAct,obPlannedHrs:obPlan,obActualHrs:obAct,daTransferHrs,daTransferPlan,caseStowReserveHrs,throughputVol,throughputHrs,totHrs,icqaVol:icqa.vol,icqaHrs:icqa.hrs,icqaRate:icqa.rate,onboardingHrs};
+}
+// (15.68.18) Actual hours of one PPR line-item row by id: its td.actualTimeSeconds cell (div.original when
+// present), read exactly like Case Stow to Reserve and THROUGHPUT hours above. The cell already holds HOURS
+// (the class name is FCLM's), so no conversion. Row absent = 0.
+function sbPprRowActualHrs(doc,id){
+    const row=doc&&doc.getElementById?doc.getElementById(id):null;if(!row)return 0;
+    const c=row.querySelector('td.actualTimeSeconds');if(!c)return 0;
+    const div=c.querySelector('div.original');const v=parseFloat(((div?div.textContent:c.textContent)||'').trim().replace(/,/g,''));
+    return isNaN(v)?0:v;
 }
 // Parses the "IC/QA/CS" line item row (id="ppr.detail.support.support.ICQACS") off a
 // PPR (processPathRollup) report page — its Rate column is the ICQA "RO Rate".
@@ -1456,11 +1485,14 @@ async function fetchPeriod(site,startDate,sched,opt){
     // (15.68.17) Case Stow to Reserve (tracked only): fetched only when asked for (opt.extra or opt.only), i.e. the
     // Get Data full/P1/P2/P3 fetches and History. Hourly, EOS Wash and the Site CPLH window fetch what they did before.
     if(opt&&[opt.extra,opt.only].some(a=>Array.isArray(a)&&a.indexOf('caseStowReserve')!==-1))urls.caseStowReserve=buildFnUrl(site,PROCESS_IDS.caseStowReserve,sDate,sh,sm,eDate,eh,em);
+    // (15.68.18) History HOURS: Admin/HR/IT and Temporary light duty, only when opt.only asks for them.
+    if(opt&&Array.isArray(opt.only)&&opt.only.indexOf('adminHr')!==-1)urls.adminHr=buildFnUrl(site,PROCESS_IDS.adminHr,sDate,sh,sm,eDate,eh,em);
+    if(opt&&Array.isArray(opt.only)&&opt.only.indexOf('tld')!==-1)urls.tld=buildFnUrl(site,PROCESS_IDS.tld,sDate,sh,sm,eDate,eh,em);
     if(opt&&Array.isArray(opt.only))Object.keys(urls).forEach(k=>{if(opt.only.indexOf(k)===-1)delete urls[k];});
     const res={};
     // Dispatch each report to its parser. PPR uses parsePPR; the split TO reports use their own
     // parsers; everything else (incl. each sort_* path) uses the generic fn-rollup parser.
-    const parseFor=(k,h)=>{if(k==='ppr')return parsePPR(h);if(k==='toFluidLoad')return parseToFluidLoad(h);if(k==='toDock')return parseToDock(h);if(k==='palletizeTote')return parsePalletizeTote(h);if(k==='obNtp')return parseObNtp(h);if(k==='icqa')return calcDCPercent(h);if(k==='caseStowReserve')return parseCaseStowReserve(h);
+    const parseFor=(k,h)=>{if(k==='ppr')return parsePPR(h);if(k==='toFluidLoad')return parseToFluidLoad(h);if(k==='toDock')return parseToDock(h);if(k==='palletizeTote')return parsePalletizeTote(h);if(k==='obNtp')return parseObNtp(h);if(k==='icqa')return calcDCPercent(h);if(k==='caseStowReserve')return parseCaseStowReserve(h);if(k==='adminHr')return parseFnHoursByName(h,SB_HIST_ADMIN_FNS);if(k==='tld')return parseFnHoursByName(h,SB_HIST_TLD_FNS);
         if(k==='sort_rcSortSupport'){const base=parseFnRollup(h);base.totes=parseToteWrangled(h);return base;}
         return parseFnRollup(h);};
     const emptyFor=(k)=>{if(k==='caseStowReserve')return{jobs:null};if(k==='icqa')return{dcHours:0,totalHours:0,pct:0};if(k==='ppr')return{ibPlannedHrs:0,ibActualHrs:0,obPlannedHrs:0,obActualHrs:0,daTransferHrs:0,daTransferPlan:0,caseStowReserveHrs:0,throughputVol:0,throughputHrs:0,totHrs:0};if(k==='toFluidLoad')return{jobs:0,caseUnits:0,eachUnits:0,jph:0,fluidToteUnits:0,directHours:0,headcount:0};if(k==='toDock')return{caseUnits:0,palletUnits:0,jobs:0,directHours:0,headcount:0};if(k==='palletizeTote')return{jobs:0,directHours:0,headcount:0};if(k==='obNtp')return{packed:0,shipped:0,combined:0,directHours:0,rate:0,headcount:0};return{totalUnits:0,directHours:0,rate:0,headcount:0};};
@@ -1506,9 +1538,9 @@ async function fetchPeriod(site,startDate,sched,opt){
 // completed shift with data and no failed report; used only while its stored window matches. Each
 // load removes sb_hist_v1_ entries dated before this week's Sunday; no other key is touched.
 const SB_HIST_PREFIX='sb_hist_v1_';
-const SB_HIST_REPORTS=['ppr','stow','palletStow','pick','obDock','toFluidLoad','toDock','palletizeTote','icqa','caseStowReserve'];   // (15.68.12) + DA | NTP; (15.68.16) + ICQA Function Rollup (DC%); (15.68.17) + Case Stow to Reserve
+const SB_HIST_REPORTS=['ppr','stow','palletStow','pick','obDock','toFluidLoad','toDock','palletizeTote','icqa','caseStowReserve','adminHr','tld'];   // (15.68.18) + HOURS reports   // (15.68.12) + DA | NTP; (15.68.16) + ICQA Function Rollup (DC%); (15.68.17) + Case Stow to Reserve
 const SB_HIST_SITE_REPORTS=['ppr','stow','palletStow','toFluidLoad','toDock','obDock','palletizeTote','obNtp'];   // (15.68.13) what sbSiteThroughput reads
-const SB_HIST_CONCURRENCY=2;   // shifts in flight at once; x(10 shift + 8 Site CPLH window) reports = at most 36 FCLM requests
+const SB_HIST_CONCURRENCY=2;   // shifts in flight at once; x(12 shift + 8 Site CPLH window) reports = at most 40 FCLM requests
 let sbHistGen=0,sbHistBusy=false;
 // (15.68.13) 'current' (Sunday to now, the default) or 'prior' (the full previous Sun..Sat week). Memory only.
 let sbHistWeek='current';
@@ -1589,6 +1621,21 @@ function sbHistIcqaTotals(rows){
     t.roRate=t.roHrs>0?t.roVol/t.roHrs:0;t.dcPct=t.dcTotal>0?(t.dcHours/t.dcTotal)*100:0;
     return t;
 }
+// (15.68.18) HOURS for one shift. fail = the failed report keys of the shift fetch: a failed report gives null
+// ('\u2014'), never 0. A report that loaded without the function gives 0.
+function sbHistSummarizeHours(r,fail){
+    const f=fail||[],bad=k=>f.indexOf(k)!==-1||f.indexOf('all')!==-1,x=r||{};
+    const a=bad('adminHr')?null:(x.adminHr||{}),t=bad('tld')?null:(x.tld||{});
+    const o={onb:bad('ppr')?null:((x.ppr||{}).onboardingHrs||0),sft:a?(a.safety||0):null,lrn:a?(a.learning||0):null,tld:t?(t.tld||0):null};
+    o.signal=['onb','sft','lrn','tld'].some(k=>o[k]!=null);
+    return o;
+}
+// (15.68.18) HOURS week to date: sum per row over the shifts that have it (undefined -> '\u2014').
+function sbHistHoursTotals(rows){
+    const t={n:0};
+    (rows||[]).forEach(r=>{if(!r||!r.signal)return;t.n++;['onb','sft','lrn','tld'].forEach(k=>{if(r[k]!=null)t[k]=(t[k]||0)+(+r[k]||0);});});
+    return t;
+}
 // A History shift summary with IB, DA, Site or ICQA data.
 function sbHistAny(x){return!!(x&&(x.signal||(x.da&&x.da.signal)||(x.site&&x.site.signal)||(x.icqa&&x.icqa.signal)));}
 // Week to date from summed volume and hours (see the formulas above). n = shifts with data.
@@ -1614,11 +1661,11 @@ function sbHistCacheGet(s){
     try{
         const raw=localStorage.getItem(key);if(!raw)return null;
         const e=JSON.parse(raw);
-        if(e&&e.v===5&&e.start===s.start.getTime()&&e.end===s.end.getTime()&&e.sum&&e.sum.da&&e.sum.site&&e.sum.icqa&&sbHistAny(e.sum))return e.sum;   // (15.68.17) v5 = with DA, Site, ICQA and Case Stow to Reserve
+        if(e&&e.v===6&&e.start===s.start.getTime()&&e.end===s.end.getTime()&&e.sum&&e.sum.da&&e.sum.site&&e.sum.icqa&&e.sum.hours&&sbHistAny(e.sum))return e.sum;   // (15.68.18) v6 = + HOURS
     }catch(err){try{localStorage.removeItem(key);}catch(e2){}}
     return null;
 }
-function sbHistCachePut(s,sum){try{localStorage.setItem(sbHistKey(s.site,s.iso,s.type),JSON.stringify({v:5,start:s.start.getTime(),end:s.end.getTime(),at:Date.now(),sum:sum}));}catch(e){}}
+function sbHistCachePut(s,sum){try{localStorage.setItem(sbHistKey(s.site,s.iso,s.type),JSON.stringify({v:6,start:s.start.getTime(),end:s.end.getTime(),at:Date.now(),sum:sum}));}catch(e){}}
 // Runs worker(item) over items with at most limit running at once.
 async function sbHistPool(items,limit,worker){
     let i=0;
@@ -1654,6 +1701,14 @@ function sbHistRender(site,shifts,sums){
     const ibGet=s=>sums.get(s),daGet=s=>{const r=sums.get(s);return r?Object.assign({},r.da||{},{failed:r.failed}):r;};
     const siteGet=s=>{const r=sums.get(s);return r?Object.assign({},r.site||{},{failed:r.failed}):r;};   // (15.68.13)
     const icqaGet=s=>{const r=sums.get(s);return r?Object.assign({},r.icqa||{},{failed:r.failed}):r;};   // (15.68.16)
+    const hoursGet=s=>{const r=sums.get(s);return r?Object.assign({},r.hours||{},{failed:r.failed}):r;};   // (15.68.18)
+    // (15.68.18) HOURS rows. To add a row: add [label, key, decimals, tip] here, the key to sbHistSummarizeHours and
+    // sbHistHoursTotals. A null value (its report failed) shows '\u2014' (fmt).
+    const HOURS_ROWS=[
+        ['Onboarding hrs','onb',2,'PPR Support > On Boarding actual hours for the shift window. Week to Date = sum of the shifts.'],
+        ['Safety hrs','sft',2,'Admin/HR/IT (1002960) SFT_SAFETY_STAFF Total Paid Hours for the shift window. Week to Date = sum of the shifts.'],
+        ['Learning staff hrs','lrn',2,'Admin/HR/IT (1002960) LN_LEARNING_STAFF Total Paid Hours for the shift window. Week to Date = sum of the shifts.'],
+        ['Temp light duty hrs','tld',2,'Temporary light duty (1762427661294) TLD assignment Total Paid Hours for the shift window. Week to Date = sum of the shifts.']];
     // (15.68.16) ICQA rows. To add a row later, add [label, tip, value(r)] here: value returns
     // {html, ro?:pct (colored by setPctClass), cls?} or null for '\u2014'. r is a shift summary or the WTD totals.
     const roT=parseFloat(document.getElementById('icqa-ro-target')?.value)||0;
@@ -1721,7 +1776,9 @@ function sbHistRender(site,shifts,sums){
         '<section class="metrics-section sb-hist-site"><div class="section-header"><h2>SITE</h2></div>'+
         '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+body(SITE_ROWS,siteGet,sbHistSiteTotals(shifts.map(siteGet)))+'</tbody></table></div></section>'+
         '<section class="metrics-section sb-hist-icqa"><div class="section-header"><h2'+sbGlossTip('ICQA')+'>ICQA</h2></div>'+
-        '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+icqaBody()+'</tbody></table></div></section>';
+        '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+icqaBody()+'</tbody></table></div></section>'+
+        '<section class="metrics-section sb-hist-hours"><div class="section-header"><h2>HOURS</h2></div>'+
+        '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+body(HOURS_ROWS,hoursGet,sbHistHoursTotals(shifts.map(hoursGet)))+'</tbody></table></div></section>';
     // (15.68.16) % to RO colors: the panel's own setPctClass thresholds.
     el.querySelectorAll('td[data-sb-ro]').forEach(td=>setPctClass(td,parseFloat(td.getAttribute('data-sb-ro'))));
 }
@@ -1747,10 +1804,11 @@ async function sbHistLoad(){
         const todo=started.filter(s=>!sums.has(s));
         await sbHistPool(todo,SB_HIST_CONCURRENCY,async s=>{
             if(!live())return;
-            const fail=[];let res={};
+            const fail=[],failS=[];let res={};   // (15.68.18) failS = the shift fetch's own failures (HOURS)
             let siteRes={};   // (15.68.13) Site CPLH window, fetched alongside the shift reports
-            try{[res,siteRes]=await Promise.all([fetchPeriod(site,s.start,s.sched.full,{only:SB_HIST_REPORTS,fail:fail}),fetchPeriod(site,s.start,sbSiteCplhSched(s.sched),{only:SB_HIST_SITE_REPORTS,fail:fail})]);}catch(e){fail.push('all');}
-            const sum=sbHistSummarize(res);sum.site=sbHistSummarizeSite(siteRes);sum.failed=fail.length>0;
+            try{[res,siteRes]=await Promise.all([fetchPeriod(site,s.start,s.sched.full,{only:SB_HIST_REPORTS,fail:failS}),fetchPeriod(site,s.start,sbSiteCplhSched(s.sched),{only:SB_HIST_SITE_REPORTS,fail:fail})]);}catch(e){fail.push('all');failS.push('all');}
+            fail.push(...failS);
+            const sum=sbHistSummarize(res);sum.site=sbHistSummarizeSite(siteRes);sum.hours=sbHistSummarizeHours(res,failS);sum.failed=fail.length>0;
             if(sum.failed)failed++;
             if(!prior&&s.state==='done'&&sbHistAny(sum)&&!sum.failed)sbHistCachePut(s,sum);
             sums.set(s,sum);done++;tick();
@@ -9089,6 +9147,9 @@ function buildCSS2(){return `
 /* (15.68.16) History ICQA section: the ICQA tab accent (.sb-icqa-section purple; lighter in dark mode). */
 #sb-root #tab-history .metrics-section.sb-hist-icqa{border-left:4px solid #6a1b9a!important;}
 #sb-root.dark-mode #tab-history .metrics-section.sb-hist-icqa{border-left:4px solid #ba68c8!important;}
+/* (15.68.18) History HOURS section: neutral accent (black like SORT | NTP; grey in dark mode). */
+#sb-root #tab-history .metrics-section.sb-hist-hours{border-left:4px solid #000!important;}
+#sb-root.dark-mode #tab-history .metrics-section.sb-hist-hours{border-left:4px solid #9e9e9e!important;}
 #tab-history .sb-hist-table .sb-hist-sub{font-size:10px;font-weight:400;color:#666;}
 #sb-root.dark-mode #tab-history .sb-hist-table .sb-hist-sub{color:#aaa!important;}
 /* (15.68.13) Current Week / Prior Week toggle: the Current Day / Prior Day toggle style, incl. dark mode. */
