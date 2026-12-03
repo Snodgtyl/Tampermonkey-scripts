@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDC Sync Board
 // @namespace    https://fclm-portal.amazon.com
-// @version      15.68.18
+// @version      15.68.20
 // @description  Full shift sync board dashboard on FCLM - IB/OB/Sort metrics, CPLH, Support Teams
 // @author       snodgtyl
 // @updateURL    https://raw.githubusercontent.com/Snodgtyl/Tampermonkey-scripts/main/SDCSyncBoard.user.js
@@ -339,7 +339,7 @@ const FASTSTART_LOG_KEY='syncboard_fastStartLog_v1';
 // as the SOS / Fast Start posts (no Google, no third-party storage — Amazon-friendly). The URL is
 // baked in as the DEFAULT so tracking runs for every user with no Settings step; a Settings field
 // remains an optional per-browser override. Blank = tracking disabled. ---
-const SB_VERSION='15.68.18';   // keep in sync with the @version header; recorded on each usage ping
+const SB_VERSION='15.68.20';   // keep in sync with the @version header; recorded on each usage ping
 const METRICS_URL_KEY='syncboard_metrics_url';
 // Usage Slack webhook, lightly obfuscated (base64 of the trigger path, reassembled at runtime) so
 // it isn't a plainly-greppable URL in the shared file — NOT security, just out of plain sight.
@@ -1301,24 +1301,52 @@ function parseToDock(html){
     if(caseUnits>0||palletUnits>0)dbg('[SB-TO dock] pallets='+palletUnits+' cases='+caseUnits+' jobs='+jobs+' hrs='+paidHours+' hc='+headcount);
     return{caseUnits,palletUnits,jobs,directHours:paidHours,headcount};
 }
-// (15.68.18) Total Paid Hours of named functions in a Function Rollup page: each function's "Total" size row
-// (sbFnBlockTotalRow: matched by function NAME, never by row position), its Total Paid Hours column by header
-// on the table grid (sbFnReadRow; a TOTAL label wins), else the first numeric cell with blanks kept.
-// specs = {key: RegExp}. A function not in the report = 0.
-function parseFnHoursByName(html,specs){
-    const {doc}=fnRollupTotalNums(html),out={};
-    Object.keys(specs||{}).forEach(k=>{
-        const row=sbFnBlockTotalRow(doc,specs[k]);let h=0,how='missing';
-        if(row){const r=sbFnReadRow(row);if(r.roles.hours!=null){h=r.roles.hours;how='header';}else{const rn=sbFnRowNums(row);h=rn.length?rn[0]:0;how='first numeric';}}
-        out[k]=Math.round((+h||0)*100)/100;
-        dbg('[SB-HRS] '+k+' '+how+' => '+out[k]);
-    });
+// (15.68.20) Total Paid Hours of a BUCKET: every function in a Function Rollup page whose name matches re, each
+// counted once from its Total row's Total Paid Hours (grid/header reader; first numeric with blanks kept as the
+// fallback). The function name is the link text of its first row; a Total row closes it. The report grand
+// Total row (tr) is never counted. Returns {sum, fns, grand}.
+function sbFnBucketHours(doc,tr,re){
+    const seen=new Set();let sum=0;
+    const hrsOf=row=>{const r=sbFnReadRow(row);if(r.roles.hours!=null)return +r.roles.hours||0;const rn=sbFnRowNums(row);return rn.length?rn[0]:0;};
+    const isTotal=row=>row.querySelectorAll('td.numeric').length>0&&Array.from(row.querySelectorAll('th,td')).some(td=>td.textContent.trim()==='Total');
+    let cur='';
+    if(doc){
+        for(const row of Array.from(doc.querySelectorAll('tr'))){
+            const link=row.querySelector('a');const name=link?link.textContent.trim():'';
+            if(name)cur=name;
+            if(row===tr||!isTotal(row))continue;
+            if(cur&&re.test(cur)&&!seen.has(cur.toUpperCase())){seen.add(cur.toUpperCase());sum+=hrsOf(row);}
+            cur='';
+        }
+    }
+    return{sum:Math.round(sum*100)/100,fns:[...seen],grand:tr?hrsOf(tr):null};
+}
+// (15.68.20) Admin/HR/IT (1002960) buckets, by name prefix (case-insensitive):
+//   safety   = every SFT_ function (SFT_AMCARE_NONOCC_IN, SFT_AMCARE_OCC_IN, SFT_ASSOC_SFTY_COMM, SFT_OTHER/MISC,
+//              SFT_SAFETY_STAFF, any future SFT_). Floor Sfty Inspec is NOT included (owner to decide).
+//   learning = every LN_ function (LN_AMB_CLASSRM_TRAIN, LN_LEARNING_STAFF, any future LN_).
+// Not used: FAC_, HR_, OPS_, WW_Huddle, Floor Sfty Inspec. The grand Total is the whole report, so no cross-check.
+const SB_HIST_ADMIN_BUCKETS={safety:/^\s*SFT_/i,learning:/^\s*LN_/i};
+function parseAdminHrHours(html){
+    const {doc,tr}=fnRollupTotalNums(html),out={};
+    Object.keys(SB_HIST_ADMIN_BUCKETS).forEach(k=>{const b=sbFnBucketHours(doc,tr,SB_HIST_ADMIN_BUCKETS[k]);out[k]=b.sum;dbg('[SB-HRS] '+k+' bucket functions='+JSON.stringify(b.fns)+' => '+b.sum);});
     return out;
 }
-// Admin/HR/IT (1002960): only these two functions (not Floor Sfty Inspec or WW_Huddle).
-const SB_HIST_ADMIN_FNS={safety:/^\s*SFT_SAFETY_STAFF\b/i,learning:/^\s*LN_LEARNING_STAFF\b/i};
-// Temporary light duty (1762427661294): the "TLD assignment" function.
-const SB_HIST_TLD_FNS={tld:/^\s*TLD\b/i};
+// (15.68.19) Temporary light duty (1762427661294) = the whole bucket: every function whose name contains "TLD"
+// (PWFA-TLD Assignment, TLD Assignment, any future one), each counted once from its Total row's Total Paid
+// Hours (grid/header reader). Cross-checked with the report grand Total row; when both exist and differ,
+// the grand Total wins (console.warn). Report loaded with no TLD function and no grand Total = 0.
+function parseTldHours(html){
+    const {doc,tr}=fnRollupTotalNums(html);
+    const b=sbFnBucketHours(doc,tr,/\bTLD\b/i),seen=new Set(b.fns),grand=b.grand,sum=b.sum;   // (15.68.20) shared walk
+    let tld=sum;
+    if(grand!=null&&grand>0){
+        if(Math.abs(grand-sum)>0.01)console.warn('[SB-HRS] TLD bucket: functions '+JSON.stringify([...seen])+' sum '+sum+' differs from report grand Total '+grand+' -> using grand Total');
+        tld=Math.round(grand*100)/100;
+    }
+    dbg('[SB-HRS] TLD bucket functions='+JSON.stringify([...seen])+' sum='+sum+' grand='+grand+' => '+tld);
+    return{tld};
+}
 // (15.68.17) "Case Stow To Reserve" (processId 1002968). TRACKED ONLY: shown on its own row, never added to
 // any volume, rate, hours, CPLH, goal or alert. Value = the Total row's CaseStowed Jobs, read by header on
 // the table grid (sbFnReadRow, blank-cell safe); a blank Jobs falls back to Case UNIT; EACH UNIT is never used.
@@ -1492,7 +1520,7 @@ async function fetchPeriod(site,startDate,sched,opt){
     const res={};
     // Dispatch each report to its parser. PPR uses parsePPR; the split TO reports use their own
     // parsers; everything else (incl. each sort_* path) uses the generic fn-rollup parser.
-    const parseFor=(k,h)=>{if(k==='ppr')return parsePPR(h);if(k==='toFluidLoad')return parseToFluidLoad(h);if(k==='toDock')return parseToDock(h);if(k==='palletizeTote')return parsePalletizeTote(h);if(k==='obNtp')return parseObNtp(h);if(k==='icqa')return calcDCPercent(h);if(k==='caseStowReserve')return parseCaseStowReserve(h);if(k==='adminHr')return parseFnHoursByName(h,SB_HIST_ADMIN_FNS);if(k==='tld')return parseFnHoursByName(h,SB_HIST_TLD_FNS);
+    const parseFor=(k,h)=>{if(k==='ppr')return parsePPR(h);if(k==='toFluidLoad')return parseToFluidLoad(h);if(k==='toDock')return parseToDock(h);if(k==='palletizeTote')return parsePalletizeTote(h);if(k==='obNtp')return parseObNtp(h);if(k==='icqa')return calcDCPercent(h);if(k==='caseStowReserve')return parseCaseStowReserve(h);if(k==='adminHr')return parseAdminHrHours(h);if(k==='tld')return parseTldHours(h);
         if(k==='sort_rcSortSupport'){const base=parseFnRollup(h);base.totes=parseToteWrangled(h);return base;}
         return parseFnRollup(h);};
     const emptyFor=(k)=>{if(k==='caseStowReserve')return{jobs:null};if(k==='icqa')return{dcHours:0,totalHours:0,pct:0};if(k==='ppr')return{ibPlannedHrs:0,ibActualHrs:0,obPlannedHrs:0,obActualHrs:0,daTransferHrs:0,daTransferPlan:0,caseStowReserveHrs:0,throughputVol:0,throughputHrs:0,totHrs:0};if(k==='toFluidLoad')return{jobs:0,caseUnits:0,eachUnits:0,jph:0,fluidToteUnits:0,directHours:0,headcount:0};if(k==='toDock')return{caseUnits:0,palletUnits:0,jobs:0,directHours:0,headcount:0};if(k==='palletizeTote')return{jobs:0,directHours:0,headcount:0};if(k==='obNtp')return{packed:0,shipped:0,combined:0,directHours:0,rate:0,headcount:0};return{totalUnits:0,directHours:0,rate:0,headcount:0};};
@@ -1661,11 +1689,11 @@ function sbHistCacheGet(s){
     try{
         const raw=localStorage.getItem(key);if(!raw)return null;
         const e=JSON.parse(raw);
-        if(e&&e.v===6&&e.start===s.start.getTime()&&e.end===s.end.getTime()&&e.sum&&e.sum.da&&e.sum.site&&e.sum.icqa&&e.sum.hours&&sbHistAny(e.sum))return e.sum;   // (15.68.18) v6 = + HOURS
+        if(e&&e.v===8&&e.start===s.start.getTime()&&e.end===s.end.getTime()&&e.sum&&e.sum.da&&e.sum.site&&e.sum.icqa&&e.sum.hours&&sbHistAny(e.sum))return e.sum;   // (15.68.20) v8 = HOURS with the SFT_ / LN_ / TLD buckets
     }catch(err){try{localStorage.removeItem(key);}catch(e2){}}
     return null;
 }
-function sbHistCachePut(s,sum){try{localStorage.setItem(sbHistKey(s.site,s.iso,s.type),JSON.stringify({v:6,start:s.start.getTime(),end:s.end.getTime(),at:Date.now(),sum:sum}));}catch(e){}}
+function sbHistCachePut(s,sum){try{localStorage.setItem(sbHistKey(s.site,s.iso,s.type),JSON.stringify({v:8,start:s.start.getTime(),end:s.end.getTime(),at:Date.now(),sum:sum}));}catch(e){}}
 // Runs worker(item) over items with at most limit running at once.
 async function sbHistPool(items,limit,worker){
     let i=0;
@@ -1706,9 +1734,9 @@ function sbHistRender(site,shifts,sums){
     // sbHistHoursTotals. A null value (its report failed) shows '\u2014' (fmt).
     const HOURS_ROWS=[
         ['Onboarding hrs','onb',2,'PPR Support > On Boarding actual hours for the shift window. Week to Date = sum of the shifts.'],
-        ['Safety hrs','sft',2,'Admin/HR/IT (1002960) SFT_SAFETY_STAFF Total Paid Hours for the shift window. Week to Date = sum of the shifts.'],
-        ['Learning staff hrs','lrn',2,'Admin/HR/IT (1002960) LN_LEARNING_STAFF Total Paid Hours for the shift window. Week to Date = sum of the shifts.'],
-        ['Temp light duty hrs','tld',2,'Temporary light duty (1762427661294) TLD assignment Total Paid Hours for the shift window. Week to Date = sum of the shifts.']];
+        ['Safety hrs','sft',2,'Admin/HR/IT (1002960): SFT_ functions summed (SFT_AMCARE_NONOCC_IN, SFT_AMCARE_OCC_IN, SFT_ASSOC_SFTY_COMM, SFT_OTHER/MISC, SFT_SAFETY_STAFF, any other SFT_); Floor Sfty Inspec not included. Total Paid Hours for the shift window. Week to Date = sum of the shifts.'],
+        ['Learning hrs','lrn',2,'Admin/HR/IT (1002960): LN_ functions summed (LN_AMB_CLASSRM_TRAIN, LN_LEARNING_STAFF, any other LN_). Total Paid Hours for the shift window. Week to Date = sum of the shifts.'],
+        ['Temp light duty hrs','tld',2,'Temporary light duty (1762427661294): every TLD function summed (PWFA-TLD Assignment, TLD Assignment, any other TLD); the report grand Total is used if it differs. Total Paid Hours for the shift window. Week to Date = sum of the shifts.']];
     // (15.68.16) ICQA rows. To add a row later, add [label, tip, value(r)] here: value returns
     // {html, ro?:pct (colored by setPctClass), cls?} or null for '\u2014'. r is a shift summary or the WTD totals.
     const roT=parseFloat(document.getElementById('icqa-ro-target')?.value)||0;
