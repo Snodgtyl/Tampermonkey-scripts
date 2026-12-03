@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDC Sync Board
 // @namespace    https://fclm-portal.amazon.com
-// @version      15.68.21
+// @version      15.68.22
 // @description  Full shift sync board dashboard on FCLM - IB/OB/Sort metrics, CPLH, Support Teams
 // @author       snodgtyl
 // @updateURL    https://raw.githubusercontent.com/Snodgtyl/Tampermonkey-scripts/main/SDCSyncBoard.user.js
@@ -339,7 +339,7 @@ const FASTSTART_LOG_KEY='syncboard_fastStartLog_v1';
 // as the SOS / Fast Start posts (no Google, no third-party storage — Amazon-friendly). The URL is
 // baked in as the DEFAULT so tracking runs for every user with no Settings step; a Settings field
 // remains an optional per-browser override. Blank = tracking disabled. ---
-const SB_VERSION='15.68.21';   // keep in sync with the @version header; recorded on each usage ping
+const SB_VERSION='15.68.22';   // keep in sync with the @version header; recorded on each usage ping
 const METRICS_URL_KEY='syncboard_metrics_url';
 // Usage Slack webhook, lightly obfuscated (base64 of the trigger path, reassembled at runtime) so
 // it isn't a plainly-greppable URL in the shared file — NOT security, just out of plain sight.
@@ -1808,6 +1808,14 @@ function sbHistReset(){
     if(btn){btn.disabled=false;btn.textContent='\u25B6 Fetch History';btn.classList.remove('btn-fetching');}
     if(document.getElementById('tab-history')?.classList.contains('active'))sbHistPrompt();
 }
+// (15.68.22) Small inline SVG over a History shift column header: sun for Days, moon for Nights. Colors come from
+// CSS (.sb-hist-ic-sun / .sb-hist-ic-moon) so light and dark mode each get a readable shade. Decorative: aria-hidden.
+function sbHistShiftIcon(type){
+    if(type==='Nights')return'<svg class="sb-hist-ic sb-hist-ic-moon" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><title>Nights</title><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7z"/></svg>';
+    return'<svg class="sb-hist-ic sb-hist-ic-sun" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><title>Days</title><circle cx="12" cy="12" r="4.5"/><path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3M4.6 4.6l2.1 2.1M17.3 17.3l2.1 2.1M4.6 19.4l2.1-2.1M17.3 6.7l2.1-2.1" fill="none" stroke-width="2" stroke-linecap="round"/></svg>';
+}
+// (15.68.22) History ICQA RO % color, LOWER IS BETTER: at or under 100% green, over 100% red, no value no color.
+function sbHistRoClass(p){if(p==null||p==='')return'';const v=typeof p==='number'?p:parseFloat(String(p).replace('%',''));if(!isFinite(v))return'';return v<=100?'sb-icqa-good':'sb-icqa-bad';}
 function sbHistRender(site,shifts,sums){
     const el=document.getElementById('hist-content');if(!el)return;
     const D='\u2014',DOW=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
@@ -1836,19 +1844,21 @@ function sbHistRender(site,shifts,sums){
     const roT=parseFloat(document.getElementById('icqa-ro-target')?.value)||0;
     const dcGoal=parseFloat(document.getElementById('icqa-dc-target')?.value)||70;
     const ICQA_ROWS=[
-        ['Shift RO %','% to RO = IC/QA/CS RO rate / RO target'+(roT>0?' ('+fmt(roT)+')':' (not loaded yet: click Get Data)')+', as SHIFT % TO RO on the Sync ICQA panel. The RO rate is shown under it. Week to Date = summed IC/QA/CS volume / summed hours.',
-            r=>{if(!(r.roRate>0))return null;const rate='<span class="sb-hist-sub">'+fmt(r.roRate,2)+'</span>';if(!(roT>0))return{html:rate};const p=r.roRate/roT*100;return{html:fmtPct(p)+'<br>'+rate,ro:p};}],
+        ['Shift RO %','RO % \u2014 under 100% is better. % to RO = IC/QA/CS RO rate / RO target'+(roT>0?' ('+fmt(roT)+')':' (not loaded yet: click Get Data)')+', as SHIFT % TO RO on the Sync ICQA panel. The RO rate is shown under it. Week to Date = summed IC/QA/CS volume / summed hours.',
+            r=>{if(!(r.roRate>0))return null;const rate='<span class="sb-hist-sub">'+fmt(r.roRate,2)+'</span>';if(!(roT>0))return{html:rate};const p=r.roRate/roT*100;return{html:fmtPct(p)+'<br>'+rate,ro:p};},{lowerIsBetter:true}],   // (15.68.22)
         ['Shift DC% (goal '+fmt(dcGoal)+'%)','DC% = (SBC - Library Deep + Other Library Deep hours) / ICQA total paid hours, as SHIFT DC% on the Sync ICQA panel. Week to Date = summed DC hours / summed total hours.',
             r=>(r.dcTotal>0)?{html:fmtPct(r.dcPct),cls:r.dcPct>=70?'sb-icqa-good':'sb-icqa-bad'}:null]];
-    const icqaCell=(r,fn,base,title)=>{const v=fn(r);if(!v)return'<td class="sb-hist-na'+base+'" title="No data">\u2014</td>';
-        return'<td'+((base||v.cls)?' class="'+(base+' '+(v.cls||'')).trim()+'"':'')+(v.ro!=null?' data-sb-ro="'+v.ro+'"':'')+(title?' title="'+title+'"':'')+'>'+v.html+'</td>';};
-    const icqaBody=()=>{const tot=sbHistIcqaTotals(shifts.map(icqaGet));return ICQA_ROWS.map(([label,tip,fn])=>'<tr><td class="bold" title="'+tip+'">'+label+'</td>'+shifts.map(s=>{
+    // (15.68.22) opts.lowerIsBetter: the % is colored by sbHistRoClass here (History only) instead of setPctClass.
+    const icqaCell=(r,fn,base,title,opts)=>{const v=fn(r);if(!v)return'<td class="sb-hist-na'+base+'" title="No data">\u2014</td>';
+        const low=!!(opts&&opts.lowerIsBetter),cls=(low&&v.ro!=null)?sbHistRoClass(v.ro):(v.cls||'');
+        return'<td'+((base||cls)?' class="'+(base+' '+cls).trim()+'"':'')+((v.ro!=null&&!low)?' data-sb-ro="'+v.ro+'"':'')+(title?' title="'+title+'"':'')+'>'+v.html+'</td>';};
+    const icqaBody=()=>{const tot=sbHistIcqaTotals(shifts.map(icqaGet));return ICQA_ROWS.map(([label,tip,fn,opts])=>'<tr><td class="bold" title="'+tip+'">'+label+'</td>'+shifts.map(s=>{
         const lc=s.state==='live'?' sb-hist-live-col':'';
         if(s.state==='future')return'<td class="sb-hist-na" title="Not started">\u2014</td>';
         const r=icqaGet(s);
         if(!r||!r.signal)return'<td class="sb-hist-na'+lc+'" title="'+((r&&r.failed)?'A report failed to load. Fetch History again.':(s.state==='live'?'In progress, no data yet':'No data'))+'">\u2014</td>';
-        return icqaCell(r,fn,lc,r.failed?'A report failed to load; this value may be low. Fetch History again.':(s.state==='live'?'In progress':''));
-    }).join('')+(tot.n>0?icqaCell(tot,fn,' sb-hist-wtd',''):'<td class="sb-hist-wtd sb-hist-na">\u2014</td>')+'</tr>').join('');};
+        return icqaCell(r,fn,lc,r.failed?'A report failed to load; this value may be low. Fetch History again.':(s.state==='live'?'In progress':''),opts);
+    }).join('')+(tot.n>0?icqaCell(tot,fn,' sb-hist-wtd','',opts):'<td class="sb-hist-wtd sb-hist-na">\u2014</td>')+'</tr>').join('');};
     const RATIO={rate:1,cplh:1,density:1};
     const IB_ROWS=[
         ['Total Volume','vol',0,'Sync Metrics total for the shift: Case Transfer In cases + Pallet Transfer In cases (the Sync tab INBOUND | NTP Total). Week to Date = sum of the shifts.'],
@@ -1882,7 +1892,7 @@ function sbHistRender(site,shifts,sums){
     };
     const head='<tr><th>Metric</th>'+shifts.map(s=>{
         const tag=s.state==='live'?'<br><span class="sb-hist-live">in progress</span>':(s.state==='future'?'<br><span class="sb-hist-ns">not started</span>':'');
-        return'<th'+(s.state==='live'?' class="sb-hist-live-col"':'')+' title="'+sbEsc(sbEosShiftLabel({type:s.type,startDate:s.start,endDate:s.end}))+' (local time)">'+DOW[s.dow]+' '+md(s)+'<br>'+s.type+tag+'</th>';
+        return'<th'+(s.state==='live'?' class="sb-hist-live-col"':'')+' title="'+sbEsc(sbEosShiftLabel({type:s.type,startDate:s.start,endDate:s.end}))+' (local time)">'+sbHistShiftIcon(s.type)+'<br>'+DOW[s.dow]+' '+md(s)+'<br>'+s.type+tag+'</th>';   // (15.68.22) icon
     }).join('')+'<th class="sb-hist-wtd" title="Sum of the shifts with data. Rate, CPLH and Density are computed from the summed volume, jobs, units and hours, never by averaging the shift values.">Week to Date</th></tr>';
     const body=(rows,get,tot)=>rows.map(([label,k,d,tip])=>{
         const w=tot.n>0?val(tot,k,d):null;
@@ -1903,8 +1913,10 @@ function sbHistRender(site,shifts,sums){
         '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+body(HOURS_ROWS,hoursGet,sbHistHoursTotals(shifts.map(hoursGet)))+'</tbody></table></div></section>'+
         '<section class="metrics-section sb-hist-hours"><div class="section-header"><h2>LEARNING CURVE HOURS</h2></div>'+
         '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+body(LC_ROWS,lcGet,sbHistLcTotals(shifts.map(lcGet)))+'</tbody></table></div></section>';
-    // (15.68.16) % to RO colors: the panel's own setPctClass thresholds.
+    // (15.68.16) % to RO colors: the panel's own setPctClass thresholds (rows without lowerIsBetter; none today).
     el.querySelectorAll('td[data-sb-ro]').forEach(td=>setPctClass(td,parseFloat(td.getAttribute('data-sb-ro'))));
+    // (15.68.22) Days / Nights column tint: column i+1 of every row is shift i (column 0 = Metric, last = Week to Date).
+    el.querySelectorAll('.sb-hist-table tr').forEach(tr=>{const c=tr.cells;shifts.forEach((s,i)=>{const td=c[i+1];if(td)td.classList.add(s.type==='Nights'?'sb-hist-n':'sb-hist-d');});});
 }
 // The History fetch button. Completed shifts come from the cache when present; the rest are fetched
 // SB_HIST_CONCURRENCY at a time. A load for a site that is no longer selected never renders.
@@ -9268,6 +9280,17 @@ function buildCSS2(){return `
 #sb-root.dark-mode #tab-history .sb-hist-live{background:#1b8a4a;color:#fff!important;}
 #sb-root.dark-mode #tab-history .sb-hist-note{color:#aaa!important;}
 #sb-root.sb-density-compact #tab-history .sb-hist-table :is(th,td){padding-top:2px;padding-bottom:2px;}
+/* (15.68.22) History Days / Nights: column tints (background only) and header icons. The in-progress column keeps
+   its inset green shadow on top of the tint; Week to Date keeps its own blue background and left border. */
+#tab-history .sb-hist-table :is(th,td).sb-hist-d{background:rgba(255,183,77,.10);}
+#tab-history .sb-hist-table :is(th,td).sb-hist-n{background:rgba(96,125,139,.10);}
+#sb-root.dark-mode #tab-history .sb-hist-table :is(th,td).sb-hist-d{background:rgba(255,193,7,.06);}
+#sb-root.dark-mode #tab-history .sb-hist-table :is(th,td).sb-hist-n{background:rgba(144,202,249,.07);}
+#tab-history .sb-hist-table .sb-hist-ic{display:inline-block;vertical-align:middle;}
+#tab-history .sb-hist-table .sb-hist-ic-sun{fill:#e69500;stroke:#e69500;}
+#tab-history .sb-hist-table .sb-hist-ic-moon{fill:#546e7a;stroke:#546e7a;}
+#sb-root.dark-mode #tab-history .sb-hist-table .sb-hist-ic-sun{fill:#ffca28;stroke:#ffca28;}
+#sb-root.dark-mode #tab-history .sb-hist-table .sb-hist-ic-moon{fill:#90caf9;stroke:#90caf9;}
 /* (15.68.13) History SITE section: the board's Site accent (green, as the Site card in Shift Plan Targets). */
 #sb-root #tab-history .metrics-section.sb-hist-site{border-left:4px solid #2e7d32!important;}
 /* (15.68.16) History ICQA section: the ICQA tab accent (.sb-icqa-section purple; lighter in dark mode). */
