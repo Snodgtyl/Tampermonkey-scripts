@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDC Sync Board
 // @namespace    https://fclm-portal.amazon.com
-// @version      15.68.20
+// @version      15.68.21
 // @description  Full shift sync board dashboard on FCLM - IB/OB/Sort metrics, CPLH, Support Teams
 // @author       snodgtyl
 // @updateURL    https://raw.githubusercontent.com/Snodgtyl/Tampermonkey-scripts/main/SDCSyncBoard.user.js
@@ -339,7 +339,7 @@ const FASTSTART_LOG_KEY='syncboard_fastStartLog_v1';
 // as the SOS / Fast Start posts (no Google, no third-party storage — Amazon-friendly). The URL is
 // baked in as the DEFAULT so tracking runs for every user with no Settings step; a Settings field
 // remains an optional per-browser override. Blank = tracking disabled. ---
-const SB_VERSION='15.68.20';   // keep in sync with the @version header; recorded on each usage ping
+const SB_VERSION='15.68.21';   // keep in sync with the @version header; recorded on each usage ping
 const METRICS_URL_KEY='syncboard_metrics_url';
 // Usage Slack webhook, lightly obfuscated (base64 of the trigger path, reassembled at runtime) so
 // it isn't a plainly-greppable URL in the shared file — NOT security, just out of plain sight.
@@ -1301,6 +1301,93 @@ function parseToDock(html){
     if(caseUnits>0||palletUnits>0)dbg('[SB-TO dock] pallets='+palletUnits+' cases='+caseUnits+' jobs='+jobs+' hrs='+paidHours+' hc='+headcount);
     return{caseUnits,palletUnits,jobs,directHours:paidHours,headcount};
 }
+// ==== (15.68.21) History LEARNING CURVE HOURS ====
+// Level per associate = what the FCLM LC Toolkit (the owner's overlay, the source of the "Level N" cells the Sync
+// LC mix counts) shows on a Function Rollup row: ADAPT GetBatchEmployeePerformanceMetrics (ProcessPathRollupHourly,
+// 7 days back to the window end), the learningCurveId of that employee for the page's process name and the row's
+// function (table caption), highest level when several. Key: eid|process|function, function with its first "1"
+// and "2" removed as the toolkit does. Hours = the row's Total paid hours cell (td.size-total, not .numeric), the
+// same cell the Sync LC code and the toolkit sum. A row with no level for its key goes to "unknown", so each
+// department total equals the report's associate hours. Only per-level totals are kept; no employee data is stored.
+const SB_LC_ADAPT='https://adapt-iad.amazon.com/api/femida-svc/GetBatchEmployeePerformanceMetrics';
+const SB_LC_BATCH=30;   // associates per ADAPT request (the toolkit uses 30)
+const SB_LC_ADAPT_CONC=3;   // ADAPT requests in flight per shift (History LC rows come from the same fetchPeriod pages)
+const SB_LC_PROCESS={stow:'Case Transfer In',pick:'Transfer Out Pick'};   // fallback when the page has no selected process
+function sbLcFnKey(s){return String(s||'').replace('1','').replace('2','').trim();}
+// "Level 3" -> 3, as the Sync LC mix reads the cell (/^Level\s*(\d)$/). Anything else -> 0 (unknown).
+function sbLcLevelNum(s){const m=/^\s*Level\s*([1-5])\s*$/i.exec(String(s==null?'':s));return m?+m[1]:0;}
+// Per-associate rows of a Function Rollup page: {process, rows:[{eid, fn, hrs}]}. In memory only.
+function sbParseFnAssocRows(html){
+    const doc=new DOMParser().parseFromString(html,'text/html');
+    const opt=doc.querySelector('#processId option[selected]');
+    const process=opt?String(opt.textContent||'').split('[')[0].trim():'';
+    const rows=[];
+    Array.from(doc.querySelectorAll('table')).forEach(t=>{
+        if(String(t.className||'').indexOf('sortable')===-1)return;
+        const cap=t.querySelector('caption');if(!cap)return;
+        const fn=String(cap.textContent||'').split('[')[0].trim();
+        Array.from(t.querySelectorAll('tr')).forEach(tr=>{
+            const a=tr.querySelector('a[href*="employeeId="]');if(!a)return;
+            const m=/employeeId=(\d+)/.exec(a.getAttribute('href')||'');if(!m)return;
+            const c=tr.querySelector('td.size-total:not(.numeric)')||tr.querySelector('td.size-total');
+            const h=c?parseFloat(String(c.textContent||'').replace(/,/g,'').trim()):0;
+            rows.push({eid:m[1],fn:fn,hrs:isNaN(h)?0:h});
+        });
+    });
+    return{process,rows};
+}
+// ADAPT batchPerformanceMetrics -> map eid|process|function -> learningCurveId (highest level kept).
+function sbLcLevelMap(bm,out){
+    Object.keys(bm||{}).forEach(eid=>{
+        const ms=bm[eid];if(!Array.isArray(ms))return;
+        ms.forEach(me=>{
+            const a=me&&me.performanceMetricAttributes;if(!a)return;let fn='';
+            try{const pa=typeof a.processAttributes==='string'?JSON.parse(a.processAttributes):a.processAttributes;fn=(pa&&pa.FUNCTION_NAME)||'';}catch(e){}
+            const key=eid+'|'+(a.processName||'')+'|'+sbLcFnKey(fn),lv=String(a.learningCurveId||'');
+            const cur=out.get(key);
+            const num=s=>{const d=/(\d)/.exec(s||'');return d?+d[1]:0;};
+            if(cur==null||num(lv)>num(cur))out.set(key,lv);
+        });
+    });
+    return out;
+}
+// Levels for eids over [startIso,endIso]: SB_LC_BATCH per request, SB_LC_ADAPT_CONC at a time. A failed batch
+// leaves its associates without a level (-> unknown) and is counted in failed.
+function sbLcFetchLevels(site,eids,startIso,endIso){
+    const map=new Map(),failed=new Set(),batches=[];
+    for(let i=0;i<eids.length;i+=SB_LC_BATCH)batches.push(eids.slice(i,i+SB_LC_BATCH));
+    return sbHistPool(batches,SB_LC_ADAPT_CONC,b=>new Promise(done=>{
+        const url=SB_LC_ADAPT+'?warehouseId='+encodeURIComponent(site)+'&employeeIds='+encodeURIComponent(JSON.stringify(b))+'&startTime='+encodeURIComponent(startIso)+'&endTime='+encodeURIComponent(endIso)+'&performanceMetricType=ProcessPathRollupHourly';
+        const fail=()=>{b.forEach(x=>failed.add(x));done();};
+        try{GM_xmlhttpRequest({method:'GET',url,timeout:30000,onload:r=>{try{const d=JSON.parse(r.responseText);if(d&&d.batchPerformanceMetrics){sbLcLevelMap(d.batchPerformanceMetrics,map);done();}else fail();}catch(e){fail();}},onerror:fail,ontimeout:fail});}catch(e){fail();}
+    })).then(()=>({map,failed}));
+}
+// Paid hours by level for one department: {1..5, unk, tot}.
+function sbLcSumByLevel(parsed,process,levels){
+    const o={1:0,2:0,3:0,4:0,5:0,unk:0,tot:0},map=(levels&&levels.map)||new Map();
+    ((parsed&&parsed.rows)||[]).forEach(r=>{const lv=sbLcLevelNum(map.get(r.eid+'|'+process+'|'+sbLcFnKey(r.fn)));const h=+r.hrs||0;o[lv||'unk']+=h;o.tot+=h;});
+    Object.keys(o).forEach(k=>{o[k]=Math.round(o[k]*100)/100;});
+    return o;
+}
+// One History shift: {signal, ib, da, adaptFailed}; ib/da null when that report failed ('\u2014').
+async function sbHistLcHours(site,s,res,fail){
+    const f=fail||[],bad=k=>f.indexOf(k)!==-1||f.indexOf('all')!==-1;
+    const dep={ib:'stow',da:'pick'},parsed={},out={signal:false,adaptFailed:0};
+    Object.keys(dep).forEach(d=>{const k=dep[d],p=res&&res[k]&&res[k].lcRows;parsed[d]=(bad(k)||!p)?null:p;});
+    const ids=[...new Set(Object.keys(parsed).filter(d=>parsed[d]).flatMap(d=>parsed[d].rows.map(r=>r.eid)))];
+    const end=new Date(Math.min(s.end.getTime(),Date.now())),start=new Date(end.getTime()-7*86400000);
+    const levels=ids.length?await sbLcFetchLevels(site,ids,start.toISOString(),end.toISOString()):{map:new Map(),failed:new Set()};
+    Object.keys(dep).forEach(d=>{const p=parsed[d];out[d]=p?sbLcSumByLevel(p,p.process||SB_LC_PROCESS[dep[d]],levels):null;if(p)out.signal=true;});
+    out.adaptFailed=levels.failed.size;
+    console.warn('[SB-HIST-LC] '+s.iso+' '+s.type+' associates='+ids.length+' adaptRequests='+Math.ceil(ids.length/SB_LC_BATCH)+' noLevelFetched='+levels.failed.size+' stow='+JSON.stringify(out.ib)+' pick='+JSON.stringify(out.da));
+    return out;
+}
+// LC week to date: per key sum over the shifts that have it.
+function sbHistLcTotals(rows){
+    const t={n:0};
+    (rows||[]).forEach(r=>{if(!r||!r.signal)return;t.n++;Object.keys(r).forEach(k=>{if(k==='signal'||k==='failed'||r[k]==null)return;t[k]=(t[k]||0)+(+r[k]||0);});});
+    return t;
+}
 // (15.68.20) Total Paid Hours of a BUCKET: every function in a Function Rollup page whose name matches re, each
 // counted once from its Total row's Total Paid Hours (grid/header reader; first numeric with blanks kept as the
 // fallback). The function name is the link text of its first row; a Total row closes it. The report grand
@@ -1524,7 +1611,7 @@ async function fetchPeriod(site,startDate,sched,opt){
         if(k==='sort_rcSortSupport'){const base=parseFnRollup(h);base.totes=parseToteWrangled(h);return base;}
         return parseFnRollup(h);};
     const emptyFor=(k)=>{if(k==='caseStowReserve')return{jobs:null};if(k==='icqa')return{dcHours:0,totalHours:0,pct:0};if(k==='ppr')return{ibPlannedHrs:0,ibActualHrs:0,obPlannedHrs:0,obActualHrs:0,daTransferHrs:0,daTransferPlan:0,caseStowReserveHrs:0,throughputVol:0,throughputHrs:0,totHrs:0};if(k==='toFluidLoad')return{jobs:0,caseUnits:0,eachUnits:0,jph:0,fluidToteUnits:0,directHours:0,headcount:0};if(k==='toDock')return{caseUnits:0,palletUnits:0,jobs:0,directHours:0,headcount:0};if(k==='palletizeTote')return{jobs:0,directHours:0,headcount:0};if(k==='obNtp')return{packed:0,shipped:0,combined:0,directHours:0,rate:0,headcount:0};return{totalUnits:0,directHours:0,rate:0,headcount:0};};
-    await Promise.all(Object.entries(urls).map(async([k,u])=>{try{const h=await fetchHTML(u);res[k]=parseFor(k,h);}catch(e){console.warn('[SB]',k,e.message);res[k]=emptyFor(k);if(opt&&opt.fail)opt.fail.push(k);}}));
+    await Promise.all(Object.entries(urls).map(async([k,u])=>{try{const h=await fetchHTML(u);res[k]=parseFor(k,h);if(opt&&Array.isArray(opt.lcRows)&&opt.lcRows.indexOf(k)!==-1){try{res[k].lcRows=sbParseFnAssocRows(h);}catch(pe){res[k].lcRows=null;}}}catch(e){console.warn('[SB]',k,e.message);res[k]=emptyFor(k);if(opt&&opt.fail)opt.fail.push(k);}}));
     res.sort=aggregateSort(res);
     return res;
 }
@@ -1689,11 +1776,11 @@ function sbHistCacheGet(s){
     try{
         const raw=localStorage.getItem(key);if(!raw)return null;
         const e=JSON.parse(raw);
-        if(e&&e.v===8&&e.start===s.start.getTime()&&e.end===s.end.getTime()&&e.sum&&e.sum.da&&e.sum.site&&e.sum.icqa&&e.sum.hours&&sbHistAny(e.sum))return e.sum;   // (15.68.20) v8 = HOURS with the SFT_ / LN_ / TLD buckets
+        if(e&&e.v===9&&e.sum&&e.sum.lc&&e.start===s.start.getTime()&&e.end===s.end.getTime()&&e.sum&&e.sum.da&&e.sum.site&&e.sum.icqa&&e.sum.hours&&sbHistAny(e.sum))return e.sum;   // (15.68.20) v8 = HOURS with the SFT_ / LN_ / TLD buckets
     }catch(err){try{localStorage.removeItem(key);}catch(e2){}}
     return null;
 }
-function sbHistCachePut(s,sum){try{localStorage.setItem(sbHistKey(s.site,s.iso,s.type),JSON.stringify({v:8,start:s.start.getTime(),end:s.end.getTime(),at:Date.now(),sum:sum}));}catch(e){}}
+function sbHistCachePut(s,sum){try{localStorage.setItem(sbHistKey(s.site,s.iso,s.type),JSON.stringify({v:9,start:s.start.getTime(),end:s.end.getTime(),at:Date.now(),sum:sum}));}catch(e){}}
 // Runs worker(item) over items with at most limit running at once.
 async function sbHistPool(items,limit,worker){
     let i=0;
@@ -1729,6 +1816,13 @@ function sbHistRender(site,shifts,sums){
     const ibGet=s=>sums.get(s),daGet=s=>{const r=sums.get(s);return r?Object.assign({},r.da||{},{failed:r.failed}):r;};
     const siteGet=s=>{const r=sums.get(s);return r?Object.assign({},r.site||{},{failed:r.failed}):r;};   // (15.68.13)
     const icqaGet=s=>{const r=sums.get(s);return r?Object.assign({},r.icqa||{},{failed:r.failed}):r;};   // (15.68.16)
+    const lcGet=s=>{const r=sums.get(s);if(!r)return r;const C=r.lc||{},o={signal:!!C.signal,failed:r.failed};['ib','da'].forEach(d=>{const v=C[d];[1,2,3,4,5,'unk','tot'].forEach(k=>{o[d+k]=v?v[k]:null;});});return o;};   // (15.68.21)
+    // (15.68.21) LEARNING CURVE HOURS rows: [label, key, decimals, tip]; key = ib|da + level|unk|tot.
+    const LC_ROWS=[];[['ib','Stow','Case Transfer In (1003035)'],['da','Pick','Transfer Out Pick (1003065)']].forEach(([d,n,rep])=>{
+        [1,2,3,4,5].forEach(l=>LC_ROWS.push([n+' LC'+l+' hrs',d+l,2,rep+' Total paid hours of associates at Level '+l+' (FCLM LC Toolkit / ADAPT level for that process and function). Week to Date = sum of the shifts.']));
+        LC_ROWS.push([n+' LC unknown hrs',d+'unk',2,rep+' hours of associates with no level found (lookup failed or no ADAPT level for that function), kept so the total equals the report.']);
+        LC_ROWS.push([n+' LC total hrs',d+'tot',2,rep+' Total paid hours of every associate row in the report (LC1-LC5 + unknown).']);
+    });
     const hoursGet=s=>{const r=sums.get(s);return r?Object.assign({},r.hours||{},{failed:r.failed}):r;};   // (15.68.18)
     // (15.68.18) HOURS rows. To add a row: add [label, key, decimals, tip] here, the key to sbHistSummarizeHours and
     // sbHistHoursTotals. A null value (its report failed) shows '\u2014' (fmt).
@@ -1806,7 +1900,9 @@ function sbHistRender(site,shifts,sums){
         '<section class="metrics-section sb-hist-icqa"><div class="section-header"><h2'+sbGlossTip('ICQA')+'>ICQA</h2></div>'+
         '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+icqaBody()+'</tbody></table></div></section>'+
         '<section class="metrics-section sb-hist-hours"><div class="section-header"><h2>HOURS</h2></div>'+
-        '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+body(HOURS_ROWS,hoursGet,sbHistHoursTotals(shifts.map(hoursGet)))+'</tbody></table></div></section>';
+        '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+body(HOURS_ROWS,hoursGet,sbHistHoursTotals(shifts.map(hoursGet)))+'</tbody></table></div></section>'+
+        '<section class="metrics-section sb-hist-hours"><div class="section-header"><h2>LEARNING CURVE HOURS</h2></div>'+
+        '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+body(LC_ROWS,lcGet,sbHistLcTotals(shifts.map(lcGet)))+'</tbody></table></div></section>';
     // (15.68.16) % to RO colors: the panel's own setPctClass thresholds.
     el.querySelectorAll('td[data-sb-ro]').forEach(td=>setPctClass(td,parseFloat(td.getAttribute('data-sb-ro'))));
 }
@@ -1834,11 +1930,13 @@ async function sbHistLoad(){
             if(!live())return;
             const fail=[],failS=[];let res={};   // (15.68.18) failS = the shift fetch's own failures (HOURS)
             let siteRes={};   // (15.68.13) Site CPLH window, fetched alongside the shift reports
-            try{[res,siteRes]=await Promise.all([fetchPeriod(site,s.start,s.sched.full,{only:SB_HIST_REPORTS,fail:failS}),fetchPeriod(site,s.start,sbSiteCplhSched(s.sched),{only:SB_HIST_SITE_REPORTS,fail:fail})]);}catch(e){fail.push('all');failS.push('all');}
+            try{[res,siteRes]=await Promise.all([fetchPeriod(site,s.start,s.sched.full,{only:SB_HIST_REPORTS,fail:failS,lcRows:['stow','pick']}),fetchPeriod(site,s.start,sbSiteCplhSched(s.sched),{only:SB_HIST_SITE_REPORTS,fail:fail})]);}catch(e){fail.push('all');failS.push('all');}
             fail.push(...failS);
             const sum=sbHistSummarize(res);sum.site=sbHistSummarizeSite(siteRes);sum.hours=sbHistSummarizeHours(res,failS);sum.failed=fail.length>0;
+            try{sum.lc=live()?await sbHistLcHours(site,s,res,failS):{signal:false};}catch(e){console.warn('[SB-HIST-LC] failed',e);sum.lc={signal:false,adaptFailed:1};}   // (15.68.21)
+            ["stow","pick"].forEach(k=>{if(res[k])delete res[k].lcRows;});   // employee rows are not kept
             if(sum.failed)failed++;
-            if(!prior&&s.state==='done'&&sbHistAny(sum)&&!sum.failed)sbHistCachePut(s,sum);
+            if(!prior&&s.state==='done'&&sbHistAny(sum)&&!sum.failed&&!(sum.lc&&sum.lc.adaptFailed))sbHistCachePut(s,sum);   // (15.68.21) not cached when a level lookup failed
             sums.set(s,sum);done++;tick();
         });
         if(!live())return;
