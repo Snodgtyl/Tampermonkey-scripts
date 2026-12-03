@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDC Sync Board
 // @namespace    https://fclm-portal.amazon.com
-// @version      15.68.15
+// @version      15.68.17
 // @description  Full shift sync board dashboard on FCLM - IB/OB/Sort metrics, CPLH, Support Teams
 // @author       snodgtyl
 // @updateURL    https://raw.githubusercontent.com/Snodgtyl/Tampermonkey-scripts/main/SDCSyncBoard.user.js
@@ -253,7 +253,7 @@ try{localStorage.removeItem(SB_EOS_SHIFT_MODE_KEY);}catch(e){}   // (15.62.0) dr
 // (15.60.0) ICQA "current week" rolls to the new Sun-Sat week only at Sunday 08:00 local, so the
 // Saturday-night shift (which ends Sunday morning) stays in the week it started in.
 const SB_ICQA_WEEK_ROLL_HOUR = 8;
-const PROCESS_IDS = { stow:'1003035', palletStow:'1003041', pick:'1003065', sort:'1003009', obDock:'1003021', icqa:'1003030', vretPack:'1003056', vretPick:'1003034', rsr:'01003012',
+const PROCESS_IDS = { stow:'1003035', palletStow:'1003041', pick:'1003065', sort:'1003009', obDock:'1003021', icqa:'1003030', vretPack:'1003056', vretPick:'1003034', rsr:'01003012', caseStowReserve:'1002968',   // (15.68.17) tracked-only row
     // OB NTP (Pack & Ship area, processId 1002991): actual-only metric, no plan. We read ItemPacked
     // Jobs (tfoot idx1) + ItemShipped Jobs (tfoot idx7) + Total Paid Hours (idx0). Combined jobs
     // (packed+shipped) feed the Site CPLH volume numerator. Sites without this report -> 0 (hidden).
@@ -338,7 +338,7 @@ const FASTSTART_LOG_KEY='syncboard_fastStartLog_v1';
 // as the SOS / Fast Start posts (no Google, no third-party storage — Amazon-friendly). The URL is
 // baked in as the DEFAULT so tracking runs for every user with no Settings step; a Settings field
 // remains an optional per-browser override. Blank = tracking disabled. ---
-const SB_VERSION='15.68.15';   // keep in sync with the @version header; recorded on each usage ping
+const SB_VERSION='15.68.17';   // keep in sync with the @version header; recorded on each usage ping
 const METRICS_URL_KEY='syncboard_metrics_url';
 // Usage Slack webhook, lightly obfuscated (base64 of the trigger path, reassembled at runtime) so
 // it isn't a plainly-greppable URL in the shared file — NOT security, just out of plain sight.
@@ -1300,6 +1300,22 @@ function parseToDock(html){
     if(caseUnits>0||palletUnits>0)dbg('[SB-TO dock] pallets='+palletUnits+' cases='+caseUnits+' jobs='+jobs+' hrs='+paidHours+' hc='+headcount);
     return{caseUnits,palletUnits,jobs,directHours:paidHours,headcount};
 }
+// (15.68.17) "Case Stow To Reserve" (processId 1002968). TRACKED ONLY: shown on its own row, never added to
+// any volume, rate, hours, CPLH, goal or alert. Value = the Total row's CaseStowed Jobs, read by header on
+// the table grid (sbFnReadRow, blank-cell safe); a blank Jobs falls back to Case UNIT; EACH UNIT is never used.
+// No Total row (no activity in the window) = 0.
+function parseCaseStowReserve(html){
+    const {doc,tr}=fnRollupTotalNums(html);
+    const fnRow=sbFnBlockTotalRow(doc,/case\s*stow/i);
+    const fr=fnRow?sbFnReadRow(fnRow):null,tt=tr?sbFnReadRow(tr):null;
+    const has=x=>x&&(x.roles.jobs!=null||x.roles.caseUnit!=null);
+    const pick=has(fr)?['function Total row',fr]:(has(tt)?['tfoot header',tt]:null);
+    let jobs=0,src='none (no Total row)';
+    if(pick){const R=pick[1].roles;jobs=Math.round(R.jobs>0?R.jobs:(R.caseUnit||0));src=pick[0];}
+    else if(tr){const rn=sbFnRowNums(tr);jobs=rn.length>=2?Math.round(rn[1]):0;src='tfoot positional';}
+    console.warn('[SB-CSR] processId=1002968 source='+src+' => jobs='+jobs+(pick?' | labels='+JSON.stringify(pick[1].labels)+' nums='+JSON.stringify(pick[1].nums):''));
+    return{jobs};
+}
 // Wall Builder report (process 4300006861): total paid hours = tfoot total row's
 function parsePPR(html){
     const doc=new DOMParser().parseFromString(html,'text/html');
@@ -1434,14 +1450,20 @@ async function fetchPeriod(site,startDate,sched,opt){
     // OB NTP (Pack & Ship) report. Parsed by parseObNtp below.
     urls.obNtp=buildFnUrl(site,PROCESS_IDS.obNtp,sDate,sh,sm,eDate,eh,em);
     // (15.68.11) History tab: opt.only = report keys to fetch (e.g. ['ppr','stow','palletStow']); opt.fail collects failed keys.
+    // (15.68.16) History ICQA: the ICQA Function Rollup over this window (the report fetchIcqaDC reads for the
+    // shift), only when asked for, so Get Data and every other caller fetch exactly what they did before.
+    if(opt&&Array.isArray(opt.only)&&opt.only.indexOf('icqa')!==-1)urls.icqa=buildFnUrl(site,PROCESS_IDS.icqa,sDate,sh,sm,eDate,eh,em);
+    // (15.68.17) Case Stow to Reserve (tracked only): fetched only when asked for (opt.extra or opt.only), i.e. the
+    // Get Data full/P1/P2/P3 fetches and History. Hourly, EOS Wash and the Site CPLH window fetch what they did before.
+    if(opt&&[opt.extra,opt.only].some(a=>Array.isArray(a)&&a.indexOf('caseStowReserve')!==-1))urls.caseStowReserve=buildFnUrl(site,PROCESS_IDS.caseStowReserve,sDate,sh,sm,eDate,eh,em);
     if(opt&&Array.isArray(opt.only))Object.keys(urls).forEach(k=>{if(opt.only.indexOf(k)===-1)delete urls[k];});
     const res={};
     // Dispatch each report to its parser. PPR uses parsePPR; the split TO reports use their own
     // parsers; everything else (incl. each sort_* path) uses the generic fn-rollup parser.
-    const parseFor=(k,h)=>{if(k==='ppr')return parsePPR(h);if(k==='toFluidLoad')return parseToFluidLoad(h);if(k==='toDock')return parseToDock(h);if(k==='palletizeTote')return parsePalletizeTote(h);if(k==='obNtp')return parseObNtp(h);
+    const parseFor=(k,h)=>{if(k==='ppr')return parsePPR(h);if(k==='toFluidLoad')return parseToFluidLoad(h);if(k==='toDock')return parseToDock(h);if(k==='palletizeTote')return parsePalletizeTote(h);if(k==='obNtp')return parseObNtp(h);if(k==='icqa')return calcDCPercent(h);if(k==='caseStowReserve')return parseCaseStowReserve(h);
         if(k==='sort_rcSortSupport'){const base=parseFnRollup(h);base.totes=parseToteWrangled(h);return base;}
         return parseFnRollup(h);};
-    const emptyFor=(k)=>{if(k==='ppr')return{ibPlannedHrs:0,ibActualHrs:0,obPlannedHrs:0,obActualHrs:0,daTransferHrs:0,daTransferPlan:0,caseStowReserveHrs:0,throughputVol:0,throughputHrs:0,totHrs:0};if(k==='toFluidLoad')return{jobs:0,caseUnits:0,eachUnits:0,jph:0,fluidToteUnits:0,directHours:0,headcount:0};if(k==='toDock')return{caseUnits:0,palletUnits:0,jobs:0,directHours:0,headcount:0};if(k==='palletizeTote')return{jobs:0,directHours:0,headcount:0};if(k==='obNtp')return{packed:0,shipped:0,combined:0,directHours:0,rate:0,headcount:0};return{totalUnits:0,directHours:0,rate:0,headcount:0};};
+    const emptyFor=(k)=>{if(k==='caseStowReserve')return{jobs:null};if(k==='icqa')return{dcHours:0,totalHours:0,pct:0};if(k==='ppr')return{ibPlannedHrs:0,ibActualHrs:0,obPlannedHrs:0,obActualHrs:0,daTransferHrs:0,daTransferPlan:0,caseStowReserveHrs:0,throughputVol:0,throughputHrs:0,totHrs:0};if(k==='toFluidLoad')return{jobs:0,caseUnits:0,eachUnits:0,jph:0,fluidToteUnits:0,directHours:0,headcount:0};if(k==='toDock')return{caseUnits:0,palletUnits:0,jobs:0,directHours:0,headcount:0};if(k==='palletizeTote')return{jobs:0,directHours:0,headcount:0};if(k==='obNtp')return{packed:0,shipped:0,combined:0,directHours:0,rate:0,headcount:0};return{totalUnits:0,directHours:0,rate:0,headcount:0};};
     await Promise.all(Object.entries(urls).map(async([k,u])=>{try{const h=await fetchHTML(u);res[k]=parseFor(k,h);}catch(e){console.warn('[SB]',k,e.message);res[k]=emptyFor(k);if(opt&&opt.fail)opt.fail.push(k);}}));
     res.sort=aggregateSort(res);
     return res;
@@ -1462,6 +1484,14 @@ async function fetchPeriod(site,startDate,sched,opt){
 // (15.68.13) SITE: a second fetchPeriod per shift over the Sync tab Site CPLH window (sbSiteCplhSched, 15 min before
 // P1 to 12 hours later; not the same window as the full shift, so no report is shared), summarized with
 // sbSiteThroughput, the Sync tab Site CPLH panel calculation. Week to date: Volume and Hours = sums; CPLH = sum / sum.
+// (15.68.16) ICQA, per shift exactly as the Sync ICQA panel (fetchIcqaRO / fetchIcqaDC) reads the same full-shift window:
+//   Shift RO rate = PPR IC/QA/CS rate (parsePPR icqaRate, from the shift PPR History already fetches: no extra request)
+//   Shift % to RO = rate / RO target * 100 (target = #icqa-ro-target, the value the panel uses), colored by setPctClass
+//   Shift DC%     = calcDCPercent on the ICQA Function Rollup for the window (1 extra request per shift), >=70 green else red
+// Week to date, as the panel's WEEK rows do (summed totals, never averaged %):
+//   RO rate = sum(IC/QA/CS volume) / sum(IC/QA/CS hours);  DC% = sum(DC numerator hours) / sum(total paid hours).
+// A shift is attributed by its own start (the History week); the ICQA panel's Sunday 08:00 week roll keeps Saturday
+// Nights in its week the same way, so each shift lands in the same week in both.
 // Shift times: the computer's local time (D-7). Schedules: sbSchedForOccurrence (Settings override
 // -> SITE_SHIFT_OVERRIDES by the night's start weekday -> SITE_SCHEDULES -> loadConfig()).
 // A shift belongs to the date it starts. Week = Sun..Sat holding the latest shift that has started,
@@ -1476,9 +1506,9 @@ async function fetchPeriod(site,startDate,sched,opt){
 // completed shift with data and no failed report; used only while its stored window matches. Each
 // load removes sb_hist_v1_ entries dated before this week's Sunday; no other key is touched.
 const SB_HIST_PREFIX='sb_hist_v1_';
-const SB_HIST_REPORTS=['ppr','stow','palletStow','pick','obDock','toFluidLoad','toDock','palletizeTote'];   // (15.68.12) + the DA | NTP reports
+const SB_HIST_REPORTS=['ppr','stow','palletStow','pick','obDock','toFluidLoad','toDock','palletizeTote','icqa','caseStowReserve'];   // (15.68.12) + DA | NTP; (15.68.16) + ICQA Function Rollup (DC%); (15.68.17) + Case Stow to Reserve
 const SB_HIST_SITE_REPORTS=['ppr','stow','palletStow','toFluidLoad','toDock','obDock','palletizeTote','obNtp'];   // (15.68.13) what sbSiteThroughput reads
-const SB_HIST_CONCURRENCY=2;   // shifts in flight at once; x(8 shift + 8 Site CPLH window) reports = at most 32 FCLM requests
+const SB_HIST_CONCURRENCY=2;   // shifts in flight at once; x(10 shift + 8 Site CPLH window) reports = at most 36 FCLM requests
 let sbHistGen=0,sbHistBusy=false;
 // (15.68.13) 'current' (Sunday to now, the default) or 'prior' (the full previous Sun..Sat week). Memory only.
 let sbHistWeek='current';
@@ -1519,7 +1549,7 @@ function sbHistSummarize(res){
     const signal=(stow.totalUnits||0)>0||(stow.directHours||0)>0||(pStow.totalUnits||0)>0||(pStow.directHours||0)>0||
         (ppr.ibActualHrs||0)>0||(ppr.obActualHrs||0)>0||(ppr.daTransferHrs||0)>0||(ppr.totHrs||0)>0;
     return{signal:signal,vol:ib.totalStow||0,rate:ib.rate||0,cplh:ib.cplh||0,density:ib.density||0,hrs:ib.totalHours||0,
-        stowJobs:stow.totalUnits||0,stowHrs:stow.directHours||0,each:stow.eachUnits||0,cases:stow.caseUnits||0,da:sbHistSummarizeDa(r)};
+        stowJobs:stow.totalUnits||0,stowHrs:stow.directHours||0,each:stow.eachUnits||0,cases:stow.caseUnits||0,csr:ib.caseStowReserveJobs!=null?ib.caseStowReserveJobs:null,da:sbHistSummarizeDa(r),icqa:sbHistSummarizeIcqa(r)};   // (15.68.17) csr tracked only
 }
 // (15.68.12) The DA | NTP Total column of the Sync tab for one shift (processData ob.full), plus the WTD sums.
 function sbHistSummarizeDa(r){
@@ -1546,12 +1576,26 @@ function sbHistSiteTotals(rows){
     t.cplh=t.hrs>0?t.vol/t.hrs:0;
     return t;
 }
-// A History shift summary with IB, DA or Site data.
-function sbHistAny(x){return!!(x&&(x.signal||(x.da&&x.da.signal)||(x.site&&x.site.signal)));}
+// (15.68.16) ICQA for one shift: the ICQA panel inputs (PPR IC/QA/CS row, calcDCPercent) plus the WTD sums.
+function sbHistSummarizeIcqa(r){
+    const ppr=(r&&r.ppr)||{},dc=(r&&r.icqa)||{};
+    return{signal:(ppr.icqaHrs||0)>0||(dc.totalHours||0)>0,roRate:ppr.icqaRate||0,roVol:ppr.icqaVol||0,roHrs:ppr.icqaHrs||0,
+        dcPct:dc.pct||0,dcHours:dc.dcHours||0,dcTotal:dc.totalHours||0};
+}
+// (15.68.16) ICQA week to date from summed totals. n = shifts with ICQA data.
+function sbHistIcqaTotals(rows){
+    const t={n:0,roVol:0,roHrs:0,dcHours:0,dcTotal:0};
+    (rows||[]).forEach(r=>{if(!r||!r.signal)return;t.n++;['roVol','roHrs','dcHours','dcTotal'].forEach(k=>{t[k]+=(+r[k]||0);});});
+    t.roRate=t.roHrs>0?t.roVol/t.roHrs:0;t.dcPct=t.dcTotal>0?(t.dcHours/t.dcTotal)*100:0;
+    return t;
+}
+// A History shift summary with IB, DA, Site or ICQA data.
+function sbHistAny(x){return!!(x&&(x.signal||(x.da&&x.da.signal)||(x.site&&x.site.signal)||(x.icqa&&x.icqa.signal)));}
 // Week to date from summed volume and hours (see the formulas above). n = shifts with data.
 function sbHistTotals(rows){
     const t={n:0,vol:0,hrs:0,stowJobs:0,stowHrs:0,each:0,cases:0};
-    (rows||[]).forEach(r=>{if(!r||!r.signal)return;t.n++;['vol','hrs','stowJobs','stowHrs','each','cases'].forEach(k=>{t[k]+=(+r[k]||0);});});
+    (rows||[]).forEach(r=>{if(!r||!r.signal)return;t.n++;['vol','hrs','stowJobs','stowHrs','each','cases'].forEach(k=>{t[k]+=(+r[k]||0);});
+        if(r.csr!=null){t.csr=(t.csr||0)+(+r.csr||0);}});   // (15.68.17) summed jobs; stays undefined (\u2014) when no shift has it
     t.cplh=t.hrs>0?t.vol/t.hrs:0;t.rate=t.stowHrs>0?t.stowJobs/t.stowHrs:0;t.density=t.cases>0?t.each/t.cases:0;
     return t;
 }
@@ -1570,11 +1614,11 @@ function sbHistCacheGet(s){
     try{
         const raw=localStorage.getItem(key);if(!raw)return null;
         const e=JSON.parse(raw);
-        if(e&&e.v===3&&e.start===s.start.getTime()&&e.end===s.end.getTime()&&e.sum&&e.sum.da&&e.sum.site&&sbHistAny(e.sum))return e.sum;   // (15.68.13) v3 = with DA and Site
+        if(e&&e.v===5&&e.start===s.start.getTime()&&e.end===s.end.getTime()&&e.sum&&e.sum.da&&e.sum.site&&e.sum.icqa&&sbHistAny(e.sum))return e.sum;   // (15.68.17) v5 = with DA, Site, ICQA and Case Stow to Reserve
     }catch(err){try{localStorage.removeItem(key);}catch(e2){}}
     return null;
 }
-function sbHistCachePut(s,sum){try{localStorage.setItem(sbHistKey(s.site,s.iso,s.type),JSON.stringify({v:3,start:s.start.getTime(),end:s.end.getTime(),at:Date.now(),sum:sum}));}catch(e){}}
+function sbHistCachePut(s,sum){try{localStorage.setItem(sbHistKey(s.site,s.iso,s.type),JSON.stringify({v:5,start:s.start.getTime(),end:s.end.getTime(),at:Date.now(),sum:sum}));}catch(e){}}
 // Runs worker(item) over items with at most limit running at once.
 async function sbHistPool(items,limit,worker){
     let i=0;
@@ -1609,13 +1653,33 @@ function sbHistRender(site,shifts,sums){
     // (15.68.12) get(s) = the summary a section reads for shift s (IB: the summary; DA: its .da plus failed).
     const ibGet=s=>sums.get(s),daGet=s=>{const r=sums.get(s);return r?Object.assign({},r.da||{},{failed:r.failed}):r;};
     const siteGet=s=>{const r=sums.get(s);return r?Object.assign({},r.site||{},{failed:r.failed}):r;};   // (15.68.13)
+    const icqaGet=s=>{const r=sums.get(s);return r?Object.assign({},r.icqa||{},{failed:r.failed}):r;};   // (15.68.16)
+    // (15.68.16) ICQA rows. To add a row later, add [label, tip, value(r)] here: value returns
+    // {html, ro?:pct (colored by setPctClass), cls?} or null for '\u2014'. r is a shift summary or the WTD totals.
+    const roT=parseFloat(document.getElementById('icqa-ro-target')?.value)||0;
+    const dcGoal=parseFloat(document.getElementById('icqa-dc-target')?.value)||70;
+    const ICQA_ROWS=[
+        ['Shift RO %','% to RO = IC/QA/CS RO rate / RO target'+(roT>0?' ('+fmt(roT)+')':' (not loaded yet: click Get Data)')+', as SHIFT % TO RO on the Sync ICQA panel. The RO rate is shown under it. Week to Date = summed IC/QA/CS volume / summed hours.',
+            r=>{if(!(r.roRate>0))return null;const rate='<span class="sb-hist-sub">'+fmt(r.roRate,2)+'</span>';if(!(roT>0))return{html:rate};const p=r.roRate/roT*100;return{html:fmtPct(p)+'<br>'+rate,ro:p};}],
+        ['Shift DC% (goal '+fmt(dcGoal)+'%)','DC% = (SBC - Library Deep + Other Library Deep hours) / ICQA total paid hours, as SHIFT DC% on the Sync ICQA panel. Week to Date = summed DC hours / summed total hours.',
+            r=>(r.dcTotal>0)?{html:fmtPct(r.dcPct),cls:r.dcPct>=70?'sb-icqa-good':'sb-icqa-bad'}:null]];
+    const icqaCell=(r,fn,base,title)=>{const v=fn(r);if(!v)return'<td class="sb-hist-na'+base+'" title="No data">\u2014</td>';
+        return'<td'+((base||v.cls)?' class="'+(base+' '+(v.cls||'')).trim()+'"':'')+(v.ro!=null?' data-sb-ro="'+v.ro+'"':'')+(title?' title="'+title+'"':'')+'>'+v.html+'</td>';};
+    const icqaBody=()=>{const tot=sbHistIcqaTotals(shifts.map(icqaGet));return ICQA_ROWS.map(([label,tip,fn])=>'<tr><td class="bold" title="'+tip+'">'+label+'</td>'+shifts.map(s=>{
+        const lc=s.state==='live'?' sb-hist-live-col':'';
+        if(s.state==='future')return'<td class="sb-hist-na" title="Not started">\u2014</td>';
+        const r=icqaGet(s);
+        if(!r||!r.signal)return'<td class="sb-hist-na'+lc+'" title="'+((r&&r.failed)?'A report failed to load. Fetch History again.':(s.state==='live'?'In progress, no data yet':'No data'))+'">\u2014</td>';
+        return icqaCell(r,fn,lc,r.failed?'A report failed to load; this value may be low. Fetch History again.':(s.state==='live'?'In progress':''));
+    }).join('')+(tot.n>0?icqaCell(tot,fn,' sb-hist-wtd',''):'<td class="sb-hist-wtd sb-hist-na">\u2014</td>')+'</tr>').join('');};
     const RATIO={rate:1,cplh:1,density:1};
     const IB_ROWS=[
         ['Total Volume','vol',0,'Sync Metrics total for the shift: Case Transfer In cases + Pallet Transfer In cases (the Sync tab INBOUND | NTP Total). Week to Date = sum of the shifts.'],
         ['Total Rate (Stow Rate)','rate',1,'Stow Rate: Case Transfer In JPH for the shift (as on the Sync tab). Week to Date = total Case Transfer In jobs / total Case Transfer In paid hours.'],
         ['Total CPLH','cplh',2,'Total Volume / Total Hours. Week to Date = summed volume / summed hours.'],
         ['Total Density','density',2,'Case Transfer In EACH units / CASE units. Week to Date = summed each units / summed case units.'],
-        ['Total Hours','hrs',2,'INBOUND total hours (PPR IB actual hours; direct hours when the PPR has none), as on the Sync tab. Week to Date = sum of the shifts.']];
+        ['Total Hours','hrs',2,'INBOUND total hours (PPR IB actual hours; direct hours when the PPR has none), as on the Sync tab. Week to Date = sum of the shifts.'],
+        ['Case Stow to Reserve','csr',0,'Case Stow To Reserve jobs (process 1002968), tracked only: not part of Total Volume, rate, hours or CPLH. Week to Date = sum of the shifts.']];
     const DA_ROWS=[
         ['Total Volume','vol',0,'DA Sync Metrics total for the shift: loaded cases (TO Fluid Load jobs + TO Dock pallet cases + loaded totes), the Sync tab DA | NTP Total. Week to Date = sum of the shifts.'],
         ['Total Rate (Pick Rate)','rate',1,'Pick Rate: Transfer Out Pick JPH for the shift (as on the Sync tab). Week to Date = total pick jobs / total pick direct hours.'],
@@ -1655,7 +1719,11 @@ function sbHistRender(site,shifts,sums){
         '<section class="metrics-section ob-section"><div class="section-header"><h2'+sbGlossTip('DA')+'>DA | NTP</h2></div>'+
         '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+body(DA_ROWS,daGet,sbHistDaTotals(shifts.map(daGet)))+'</tbody></table></div></section>'+
         '<section class="metrics-section sb-hist-site"><div class="section-header"><h2>SITE</h2></div>'+
-        '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+body(SITE_ROWS,siteGet,sbHistSiteTotals(shifts.map(siteGet)))+'</tbody></table></div></section>';
+        '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+body(SITE_ROWS,siteGet,sbHistSiteTotals(shifts.map(siteGet)))+'</tbody></table></div></section>'+
+        '<section class="metrics-section sb-hist-icqa"><div class="section-header"><h2'+sbGlossTip('ICQA')+'>ICQA</h2></div>'+
+        '<div class="sb-hist-wrap"><table class="sb-hist-table"><thead>'+head+'</thead><tbody>'+icqaBody()+'</tbody></table></div></section>';
+    // (15.68.16) % to RO colors: the panel's own setPctClass thresholds.
+    el.querySelectorAll('td[data-sb-ro]').forEach(td=>setPctClass(td,parseFloat(td.getAttribute('data-sb-ro'))));
 }
 // The History fetch button. Completed shifts come from the cache when present; the rest are fetched
 // SB_HIST_CONCURRENCY at a time. A load for a site that is no longer selected never renders.
@@ -1698,6 +1766,7 @@ async function sbHistLoad(){
     }
 }
 
+const SB_CSR_OPT={extra:['caseStowReserve']};   // (15.68.17)
 async function fetchAllData(config){
     const site=config.site,sched=config.shiftType==='Nights'?config.nights:config.days,{startDate}=getShiftDates(config);
     setStatus('Fetching all periods...');const sbAllTick=sbProgressTick(8,(n,t)=>{const el=document.getElementById('last-update');if(el&&/^Fetching all periods/.test(el.textContent))el.textContent='Fetching all periods... '+n+'/'+t;});   // (15.68.8) V4
@@ -1709,10 +1778,10 @@ async function fetchAllData(config){
     const cplhSched=sbSiteCplhSched(sched);   // (15.68.13) shared with the History tab SITE section
     // Fetch all periods in parallel for speed
     const [full,p1,p2,p3,fastStart,data24,totPpr,cplhData]=await Promise.all([
-        fetchPeriod(site,startDate,sched.full),
-        fetchPeriod(site,startDate,sched.p1),
-        fetchPeriod(site,startDate,sched.p2),
-        fetchPeriod(site,startDate,sched.p3),
+        fetchPeriod(site,startDate,sched.full,SB_CSR_OPT),   // (15.68.17) + Case Stow to Reserve (tracked only)
+        fetchPeriod(site,startDate,sched.p1,SB_CSR_OPT),
+        fetchPeriod(site,startDate,sched.p2,SB_CSR_OPT),
+        fetchPeriod(site,startDate,sched.p3,SB_CSR_OPT),
         fetchFastStart(site,config.shiftType),
         fetch24hrData(site),
         fetchTOTPpr(site,startDate,totSched,config.shiftType),
@@ -6876,6 +6945,8 @@ function processData(raw){
             // (15.46.3) Cases stowed off pallets = Pallet Transfer In CASE UNIT (palletStow report),
             // shown on its own row under Pallets Stowed.
             palletCasesStowed:palletCases,
+            // (15.68.17) Case Stow to Reserve jobs, TRACKED ONLY (display row). null = not fetched / failed -> '\u2014'.
+            caseStowReserveJobs:(d.caseStowReserve&&d.caseStowReserve.jobs!=null)?d.caseStowReserve.jobs:null,
             cplh:cplhHrs>0?ibU/cplhHrs:0,
             density:(stow.caseUnits||0)>0?(stow.eachUnits||0)/(stow.caseUnits||1):0,
             directHC:dur>0?ibDH/dur:0,indirectHC:dur>0?ibIndirect/dur:0,
@@ -7004,7 +7075,7 @@ function blankFuturePeriods(config){
     const keys=['p1','p2','p3'];
     keys.forEach((pk,idx)=>{
         if(!hasPeriodStarted(periods[idx],config)){
-            const prefixes=['ib-sync-','ib-stow-','ib-cases-','ib-pallets-','ib-palletcases-','ib-cti-','ib-rate-','ib-density-','ib-dhrs-','ib-dpct-','ib-ihrs-','ib-ipct-','ib-thrs-','ib-cplh-','ib-op-',
+            const prefixes=['ib-sync-','ib-stow-','ib-cases-','ib-pallets-','ib-palletcases-','ib-csr-','ib-cti-','ib-rate-','ib-density-','ib-dhrs-','ib-dpct-','ib-ihrs-','ib-ipct-','ib-thrs-','ib-cplh-','ib-op-',
                 'ob-sync-','ob-pick-','ob-cases-','ob-rate-','ob-density-','ob-loadp-','ob-floadrate-','ob-palletloaded-','ob-dhrs-','ob-dpct-','ob-ihrs-','ob-ipct-','ob-thrs-','ob-cplh-','ob-op-',
                 'sort-total-','sort-units-','sort-rate-','sort-dhrs-',
                 'obntp-packed-','obntp-shipped-','obntp-combined-','obntp-hrs-','obntp-rate-'];
@@ -7026,6 +7097,8 @@ function renderIB(m){
     setEl('ib-cases-p1',fmt(p1.stowUnits));setEl('ib-cases-p2',fmt(p2.stowUnits));setEl('ib-cases-p3',fmt(p3.stowUnits));setEl('ib-cases-total',fmt(f.stowUnits));
     setEl('ib-pallets-p1',fmt(p1.palletUnits||0));setEl('ib-pallets-p2',fmt(p2.palletUnits||0));setEl('ib-pallets-p3',fmt(p3.palletUnits||0));setEl('ib-pallets-total',fmt(f.palletUnits||0));
     // Pallet Cases Stowed = Pallet Transfer In CASE UNIT per period (the PTI part of CTI/PTI, shown on its own).
+    // (15.68.17) Case Stow to Reserve jobs, tracked only (a real 0 shows 0; not fetched / failed shows \u2014).
+    {const cs=v=>(v==null?'\u2014':fmt(v));setEl('ib-csr-p1',cs(p1.caseStowReserveJobs));setEl('ib-csr-p2',cs(p2.caseStowReserveJobs));setEl('ib-csr-p3',cs(p3.caseStowReserveJobs));setEl('ib-csr-total',cs(f.caseStowReserveJobs));}
     setEl('ib-palletcases-p1',fmt(p1.palletCasesStowed||0));setEl('ib-palletcases-p2',fmt(p2.palletCasesStowed||0));setEl('ib-palletcases-p3',fmt(p3.palletCasesStowed||0));setEl('ib-palletcases-total',fmt(f.palletCasesStowed||0));
     // CTI/PTI per period = ONLY that period's production (not the cumulative Sync Metrics running total)
     setEl('ib-cti-p1',fmt(p1.periodStow!=null?p1.periodStow:p1.totalStow));setEl('ib-cti-p2',fmt(p2.periodStow!=null?p2.periodStow:p2.totalStow));setEl('ib-cti-p3',fmt(p3.periodStow!=null?p3.periodStow:p3.totalStow));setEl('ib-cti-total',fmt(f.totalStow));
@@ -7930,6 +8003,7 @@ function buildHTML(){return `
 <tr><td>&nbsp;&nbsp;Cases Stowed</td><td id="ib-cases-p1">0</td><td id="ib-cases-p2">0</td><td id="ib-cases-p3">0</td><td id="ib-cases-total">0</td></tr>
 <tr><td>&nbsp;&nbsp;Pallets Stowed</td><td id="ib-pallets-p1">0</td><td id="ib-pallets-p2">0</td><td id="ib-pallets-p3">0</td><td id="ib-pallets-total">0</td></tr>
 <tr><td title="Pallet Transfer In CASE UNIT (cases stowed off pallets)">&nbsp;&nbsp;Pallet Cases Stowed</td><td id="ib-palletcases-p1">0</td><td id="ib-palletcases-p2">0</td><td id="ib-palletcases-p3">0</td><td id="ib-palletcases-total">0</td></tr>
+<tr><td title="Case Stow To Reserve jobs (FCLM process 1002968). Tracked only: not part of Sync Metrics, rates, hours, CPLH or goals.">&nbsp;&nbsp;Case Stow to Reserve</td><td id="ib-csr-p1">\u2014</td><td id="ib-csr-p2">\u2014</td><td id="ib-csr-p3">\u2014</td><td id="ib-csr-total">\u2014</td></tr>
 <tr><td${sbGlossTip('CTI')}>&nbsp;&nbsp;CTI/PTI per period</td><td id="ib-cti-p1">0</td><td id="ib-cti-p2">0</td><td id="ib-cti-p3">0</td><td id="ib-cti-total">0</td></tr>
 <tr class="row-rate"><td>Stow Rate <span style="margin-left:20px;font-size:11px;background:#e3f2fd;color:#1565c0;padding:2px 8px;border-radius:4px;font-weight:700;"${sbGlossTip('LP')}>LP Target = <span id="lp-cti-rate-display">\u2014</span></span></td><td id="ib-rate-p1">\u2014</td><td id="ib-rate-p2">\u2014</td><td id="ib-rate-p3">\u2014</td><td id="ib-rate-total">\u2014</td></tr>
 <tr><td>Received Cases</td><td id="ib-rcv-p1">\u2014</td><td id="ib-rcv-p2">\u2014</td><td id="ib-rcv-p3">\u2014</td><td id="ib-rcv-total">\u2014</td></tr>
@@ -9012,6 +9086,11 @@ function buildCSS2(){return `
 #sb-root.sb-density-compact #tab-history .sb-hist-table :is(th,td){padding-top:2px;padding-bottom:2px;}
 /* (15.68.13) History SITE section: the board's Site accent (green, as the Site card in Shift Plan Targets). */
 #sb-root #tab-history .metrics-section.sb-hist-site{border-left:4px solid #2e7d32!important;}
+/* (15.68.16) History ICQA section: the ICQA tab accent (.sb-icqa-section purple; lighter in dark mode). */
+#sb-root #tab-history .metrics-section.sb-hist-icqa{border-left:4px solid #6a1b9a!important;}
+#sb-root.dark-mode #tab-history .metrics-section.sb-hist-icqa{border-left:4px solid #ba68c8!important;}
+#tab-history .sb-hist-table .sb-hist-sub{font-size:10px;font-weight:400;color:#666;}
+#sb-root.dark-mode #tab-history .sb-hist-table .sb-hist-sub{color:#aaa!important;}
 /* (15.68.13) Current Week / Prior Week toggle: the Current Day / Prior Day toggle style, incl. dark mode. */
 #sb-root.dark-mode #tab-history .day-toggle{background:#16213e!important;color:#fff!important;border-color:#555!important;}
 #sb-root.dark-mode #tab-history .day-toggle.active{background:#1565c0!important;color:#fff!important;border-color:#1565c0!important;}
