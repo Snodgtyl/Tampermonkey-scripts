@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDC Sync Board
 // @namespace    https://fclm-portal.amazon.com
-// @version      15.68.24
+// @version      15.68.25
 // @description  Full shift sync board dashboard on FCLM - IB/OB/Sort metrics, CPLH, Support Teams
 // @author       snodgtyl
 // @updateURL    https://raw.githubusercontent.com/Snodgtyl/Tampermonkey-scripts/main/SDCSyncBoard.user.js
@@ -339,7 +339,7 @@ const FASTSTART_LOG_KEY='syncboard_fastStartLog_v1';
 // as the SOS / Fast Start posts (no Google, no third-party storage — Amazon-friendly). The URL is
 // baked in as the DEFAULT so tracking runs for every user with no Settings step; a Settings field
 // remains an optional per-browser override. Blank = tracking disabled. ---
-const SB_VERSION='15.68.24';   // keep in sync with the @version header; recorded on each usage ping
+const SB_VERSION='15.68.25';   // keep in sync with the @version header; recorded on each usage ping
 const METRICS_URL_KEY='syncboard_metrics_url';
 // Usage Slack webhook, lightly obfuscated (base64 of the trigger path, reassembled at runtime) so
 // it isn't a plainly-greppable URL in the shared file — NOT security, just out of plain sight.
@@ -1873,12 +1873,22 @@ const SB_HIST_LC_PREF='sb_hist_lc_open';
 function sbHistLcPrefGet(){try{const v=JSON.parse(localStorage.getItem(SB_HIST_LC_PREF)||'{}');return{ib:!!(v&&v.ib===true),da:!!(v&&v.da===true),tr:!!(v&&v.tr===true)};}catch(e){return{ib:false,da:false,tr:false};}}   // (15.68.24) + tr (Training hrs)
 function sbHistLcPrefSet(d,open){const p=sbHistLcPrefGet();if(d!=='ib'&&d!=='da'&&d!=='tr')return p;p[d]=!!open;try{localStorage.setItem(SB_HIST_LC_PREF,JSON.stringify(p));}catch(e){}return p;}
 // Click on a parent row arrow: show/hide the rendered child rows only (no fetch, no re-render, no ping, no timer).
+// (15.68.25) The expandable row label: a 22 px bordered button with an SVG chevron (rotated by CSS when
+// aria-expanded is true), the row name, and a short hint ('Show levels' / 'Hide levels'). The whole label cell
+// is clickable (sbHistLcOnClick); keyboard users use the button. d = preference key, tip = cell tooltip.
+function sbHistTogLabel(d,open,name,aria,tip,hintShow,hintHide){
+    return'<td class="bold sb-hist-lc-label" title="'+tip+'"><button type="button" class="sb-hist-lc-tog" data-sb-lc="'+d+'" aria-expanded="'+open+'" aria-label="'+aria+'">'+
+        '<svg class="sb-hist-lc-chev" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>'+
+        '<span class="sb-hist-lc-name">'+name+'</span><span class="sb-hist-lc-hint" data-show="'+hintShow+'" data-hide="'+hintHide+'">'+(open?hintHide:hintShow)+'</span></td>';
+}
 function sbHistLcOnClick(e){
-    const b=e.target&&e.target.closest?e.target.closest('.sb-hist-lc-tog'):null;if(!b)return;
+    if(!e.target||!e.target.closest)return;
+    const cellEl=e.target.closest('td.sb-hist-lc-label');
+    const b=cellEl?cellEl.querySelector('.sb-hist-lc-tog'):e.target.closest('.sb-hist-lc-tog');if(!b)return;
     const d=b.getAttribute('data-sb-lc'),open=b.getAttribute('aria-expanded')!=='true';
     sbHistLcPrefSet(d,open);
     b.setAttribute('aria-expanded',String(open));
-    const a=b.querySelector('.sb-hist-lc-arr');if(a)a.textContent=open?'\u25BE':'\u25B8';
+    const hn=cellEl&&cellEl.querySelector('.sb-hist-lc-hint');if(hn)hn.textContent=hn.getAttribute(open?'data-hide':'data-show');
     const root=document.getElementById('hist-content');
     if(root)root.querySelectorAll('tr[data-sb-lc-dep="'+d+'"]').forEach(tr=>{tr.hidden=!open;});
 }
@@ -1985,7 +1995,7 @@ function sbHistRender(site,shifts,sums){
     const trShown=g=>!(g.sortOnly&&shifts.some(s=>{const r=sums.get(s);return r&&r.train&&r.train.groups[g.key]&&r.train.groups[g.key].na;}));
     const trainBlock=()=>{const open=!!lcOpen.tr,hid=open?'':' hidden',G=SB_TRAIN_GROUPS.filter(trShown);
         const all=G.map(g=>g.label+': '+g.fns.join(', ')).join('; ');
-        let h=rowTr(' class="sb-hist-lc-parent"','<td class="bold" title="Training hrs = Total Paid Hours of department trainer, kaizen and ambassador functions ('+sbEsc(all)+'). Separate from Learning hrs (Admin/HR/IT LN_). Week to Date = sum of the shifts."><button type="button" class="sb-hist-lc-tog" data-sb-lc="tr" aria-expanded="'+open+'" aria-label="Training hours by group"><span class="sb-hist-lc-arr" aria-hidden="true">'+(open?'\u25BE':'\u25B8')+'</span></button>Training hrs</td>',trainGet,'trtot',2,trTot);
+        let h=rowTr(' class="sb-hist-lc-parent"',sbHistTogLabel('tr',open,'Training hrs','Training hours by group','Training hrs = Total Paid Hours of department trainer, kaizen and ambassador functions ('+sbEsc(all)+'). Separate from Learning hrs (Admin/HR/IT LN_). Week to Date = sum of the shifts.','Show breakdown','Hide breakdown'),trainGet,'trtot',2,trTot);
         G.forEach(g=>{const nc=g.reports.some(k=>SB_TRAIN_REPORTS[k]==='');
             h+=rowTr(' class="sb-hist-lc-child" data-sb-lc-dep="tr"'+hid,'<td title="'+sbEsc(nc?'source not configured yet':g.src+': '+g.fns.join(' + '))+'">'+g.label+'</td>',trainGet,'tr_'+g.key,2,trTot);
             g.fns.forEach((n,i)=>{h+=rowTr(' class="sb-hist-lc-child sb-hist-tr-fn" data-sb-lc-dep="tr"'+hid,'<td title="'+sbEsc(nc?'source not configured yet':n+' Total Paid Hours ('+g.src+')')+'">'+sbEsc(n)+'</td>',trainGet,'tr_'+g.key+'_'+i,2,trTot);});
@@ -1993,7 +2003,7 @@ function sbHistRender(site,shifts,sums){
         return h+rowTr('','<td class="bold" title="Learning hrs + Training hrs (different reports and functions, nothing counted twice).">Learning + Training hrs</td>',trainGet,'lrntr',2,trTot);};
     const lcTip=k=>{const r=LC_ROWS.find(x=>x[1]===k);return r?r[3]:'';};
     const lcBlock=(d,name)=>{const open=!!lcOpen[d];return sbHistLcBlockRows(d).map(x=>{
-        if(!x.child)return rowTr(' class="sb-hist-lc-parent"','<td class="bold" title="Paid hours by learning-curve level (same levels as the Sync tab LC mix)"><button type="button" class="sb-hist-lc-tog" data-sb-lc="'+d+'" aria-expanded="'+open+'" aria-label="'+name+' LC levels"><span class="sb-hist-lc-arr" aria-hidden="true">'+(open?'\u25BE':'\u25B8')+'</span></button>'+name+' LC hrs</td>',lcGet,x.key,2,lcTot);
+        if(!x.child)return rowTr(' class="sb-hist-lc-parent"',sbHistTogLabel(d,open,name+' LC hrs',name+' LC levels','Paid hours by learning-curve level (same levels as the Sync tab LC mix)','Show levels','Hide levels'),lcGet,x.key,2,lcTot);
         return rowTr(' class="sb-hist-lc-child'+(x.unk?' sb-hist-lc-unk':'')+'" data-sb-lc-dep="'+d+'"'+(open?'':' hidden'),'<td title="'+lcTip(x.key)+'">'+name+' '+(x.unk?'LC unknown':'LC'+x.lvl)+'</td>',lcGet,x.key,2,lcTot);
     }).join('');};
     const span=shifts.length?md(shifts[0])+' \u2013 '+md(shifts[shifts.length-1]):'';
@@ -9386,10 +9396,33 @@ function buildCSS2(){return `
 #tab-history .sb-hist-table .sb-hist-ic-sun{fill:#e69500;stroke:#e69500;}
 #tab-history .sb-hist-table .sb-hist-ic-moon{fill:#546e7a;stroke:#546e7a;}
 /* (15.68.23) History LC rows: arrow button, indented children, muted unknown. Text only; tints and icons unchanged. */
-#tab-history .sb-hist-table .sb-hist-lc-tog{border-width:0;background:transparent;color:inherit;font:inherit;cursor:pointer;padding:0 4px 0 0;line-height:1;}
+/* (15.68.25) Obvious expand control. Explicit colors (not currentColor) so the Snip text-color override leaves the
+   chevron and button border in the section accent. Longhand borders only. */
+#tab-history .sb-hist-table .sb-hist-lc-tog{box-sizing:border-box;width:22px;height:22px;min-width:22px;padding:0;margin:0 7px 0 0;vertical-align:middle;display:inline-flex;align-items:center;justify-content:center;border-width:1px;border-style:solid;border-color:#90a4ae;border-radius:5px;background:#fff;cursor:pointer;line-height:1;}
+#tab-history .sb-hist-table .sb-hist-lc-chev{stroke:#455a64;transition:transform .15s ease;}
+#tab-history .sb-hist-table .sb-hist-lc-tog[aria-expanded="true"] .sb-hist-lc-chev{transform:rotate(90deg);}
+@media(prefers-reduced-motion:reduce){#tab-history .sb-hist-table .sb-hist-lc-chev{transition:none;}}
+#tab-history .ib-section .sb-hist-lc-tog{border-color:#1565c0;background:#e3f2fd;}#tab-history .ib-section .sb-hist-lc-chev{stroke:#1565c0;}
+#tab-history .ob-section .sb-hist-lc-tog{border-color:#e65100;background:#fff3e0;}#tab-history .ob-section .sb-hist-lc-chev{stroke:#e65100;}
+#tab-history .sb-hist-hours .sb-hist-lc-tog{border-color:#37474f;background:#eceff1;}#tab-history .sb-hist-hours .sb-hist-lc-chev{stroke:#37474f;}
+#sb-root.dark-mode #tab-history .sb-hist-table .sb-hist-lc-tog{background:#1e2a38;}
+#sb-root.dark-mode #tab-history .ib-section .sb-hist-lc-tog{border-color:#64b5f6;}#sb-root.dark-mode #tab-history .ib-section .sb-hist-lc-chev{stroke:#64b5f6;}
+#sb-root.dark-mode #tab-history .ob-section .sb-hist-lc-tog{border-color:#ffb74d;}#sb-root.dark-mode #tab-history .ob-section .sb-hist-lc-chev{stroke:#ffb74d;}
+#sb-root.dark-mode #tab-history .sb-hist-hours .sb-hist-lc-tog{border-color:#b0bec5;}#sb-root.dark-mode #tab-history .sb-hist-hours .sb-hist-lc-chev{stroke:#b0bec5;}
+#tab-history .sb-hist-table td.sb-hist-lc-label{cursor:pointer;white-space:nowrap;}
+#tab-history .sb-hist-table .sb-hist-lc-name{vertical-align:middle;}
+#tab-history .sb-hist-table .sb-hist-lc-hint{margin-left:8px;font-size:10px;font-weight:600;color:#546e7a;vertical-align:middle;text-decoration:underline dotted;}
+#sb-root.dark-mode #tab-history .sb-hist-table .sb-hist-lc-hint{color:#b0bec5!important;}
+/* Parent row: subtle left accent (background-image, so the tints, hover and borders are untouched) and a hover highlight. */
+#tab-history .ib-section tr.sb-hist-lc-parent td.sb-hist-lc-label{background-image:linear-gradient(to right,#1565c0 0,#1565c0 4px,transparent 4px);}
+#tab-history .ob-section tr.sb-hist-lc-parent td.sb-hist-lc-label{background-image:linear-gradient(to right,#e65100 0,#e65100 4px,transparent 4px);}
+#tab-history .sb-hist-hours tr.sb-hist-lc-parent td.sb-hist-lc-label{background-image:linear-gradient(to right,#37474f 0,#37474f 4px,transparent 4px);}
+#sb-root.dark-mode #tab-history .sb-hist-hours tr.sb-hist-lc-parent td.sb-hist-lc-label{background-image:linear-gradient(to right,#b0bec5 0,#b0bec5 4px,transparent 4px);}
+#tab-history .sb-hist-table tr.sb-hist-lc-parent:hover td{box-shadow:inset 0 0 0 9999px rgba(21,101,192,.09);}
+#sb-root.dark-mode #tab-history .sb-hist-table tr.sb-hist-lc-parent:hover td{box-shadow:inset 0 0 0 9999px rgba(255,255,255,.08);}
 #tab-history .sb-hist-table tr[hidden]{display:none;}
-#tab-history .sb-hist-table tr.sb-hist-lc-child td:first-child{padding-left:24px;font-weight:400;}
-#tab-history .sb-hist-table tr.sb-hist-tr-fn td:first-child{padding-left:40px;font-size:11px;}   /* (15.68.24) training function rows */
+#tab-history .sb-hist-table tr.sb-hist-lc-child td:first-child{padding-left:38px;font-weight:400;}
+#tab-history .sb-hist-table tr.sb-hist-tr-fn td:first-child{padding-left:56px;font-size:11px;}   /* (15.68.24) training function rows */
 #tab-history .sb-hist-table tr.sb-hist-lc-unk td{color:#888;}
 #sb-root.dark-mode #tab-history .sb-hist-table tr.sb-hist-lc-unk td{color:#999!important;}
 #sb-root.dark-mode #tab-history .sb-hist-table .sb-hist-ic-sun{fill:#ffca28;stroke:#ffca28;}
