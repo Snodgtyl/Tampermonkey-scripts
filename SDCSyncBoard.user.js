@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDC Sync Board
 // @namespace    https://fclm-portal.amazon.com
-// @version      15.68.25
+// @version      15.68.26
 // @description  Full shift sync board dashboard on FCLM - IB/OB/Sort metrics, CPLH, Support Teams
 // @author       snodgtyl
 // @updateURL    https://raw.githubusercontent.com/Snodgtyl/Tampermonkey-scripts/main/SDCSyncBoard.user.js
@@ -339,7 +339,7 @@ const FASTSTART_LOG_KEY='syncboard_fastStartLog_v1';
 // as the SOS / Fast Start posts (no Google, no third-party storage — Amazon-friendly). The URL is
 // baked in as the DEFAULT so tracking runs for every user with no Settings step; a Settings field
 // remains an optional per-browser override. Blank = tracking disabled. ---
-const SB_VERSION='15.68.25';   // keep in sync with the @version header; recorded on each usage ping
+const SB_VERSION='15.68.26';   // keep in sync with the @version header; recorded on each usage ping
 const METRICS_URL_KEY='syncboard_metrics_url';
 // Usage Slack webhook, lightly obfuscated (base64 of the trigger path, reassembled at runtime) so
 // it isn't a plainly-greppable URL in the shared file — NOT security, just out of plain sight.
@@ -1666,7 +1666,7 @@ async function fetchPeriod(site,startDate,sched,opt){
         if(k==='sort_rcSortSupport'){const base=parseFnRollup(h);base.totes=parseToteWrangled(h);return base;}
         return parseFnRollup(h);};
     const emptyFor=(k)=>{if(k==='caseStowReserve')return{jobs:null};if(k==='icqa')return{dcHours:0,totalHours:0,pct:0};if(k==='ppr')return{ibPlannedHrs:0,ibActualHrs:0,obPlannedHrs:0,obActualHrs:0,daTransferHrs:0,daTransferPlan:0,caseStowReserveHrs:0,throughputVol:0,throughputHrs:0,totHrs:0};if(k==='toFluidLoad')return{jobs:0,caseUnits:0,eachUnits:0,jph:0,fluidToteUnits:0,directHours:0,headcount:0};if(k==='toDock')return{caseUnits:0,palletUnits:0,jobs:0,directHours:0,headcount:0};if(k==='palletizeTote')return{jobs:0,directHours:0,headcount:0};if(k==='obNtp')return{packed:0,shipped:0,combined:0,directHours:0,rate:0,headcount:0};return{totalUnits:0,directHours:0,rate:0,headcount:0};};
-    await Promise.all(Object.entries(urls).map(async([k,u])=>{try{const h=await fetchHTML(u);res[k]=parseFor(k,h);if(opt&&Array.isArray(opt.trainOf)&&opt.trainOf.indexOf(k)!==-1){try{res[k].train=sbFnAllFunctionHours(h);}catch(te){}}if(opt&&Array.isArray(opt.lcRows)&&opt.lcRows.indexOf(k)!==-1){try{res[k].lcRows=sbParseFnAssocRows(h);}catch(pe){res[k].lcRows=null;}}}catch(e){console.warn('[SB]',k,e.message);res[k]=emptyFor(k);if(opt&&opt.fail)opt.fail.push(k);}}));
+    await Promise.all(Object.entries(urls).map(async([k,u])=>{try{const h=await (opt&&opt.get?opt.get(k,u):fetchHTML(u));res[k]=parseFor(k,h);if(opt&&Array.isArray(opt.trainOf)&&opt.trainOf.indexOf(k)!==-1){try{res[k].train=sbFnAllFunctionHours(h);}catch(te){}}if(opt&&Array.isArray(opt.lcRows)&&opt.lcRows.indexOf(k)!==-1){try{res[k].lcRows=sbParseFnAssocRows(h);}catch(pe){res[k].lcRows=null;}}}catch(e){console.warn('[SB]',k,e.message);res[k]=emptyFor(k);if(opt&&opt.fail)opt.fail.push(k);if(opt&&opt.failInfo){const pid=(/processId=(\d+)/.exec(u)||[])[1]||(/processPathRollup/.test(u)?'PPR':'?'),why=(e&&e.message)||String(e);opt.failInfo.push({k,pid,reason:why,tag:opt.tag||''});console.warn('[SB-HIST] report failed: shift='+(opt.tag||'')+' report='+k+' processId='+pid+' reason='+why);}}}));
     res.sort=aggregateSort(res);
     return res;
 }
@@ -1855,12 +1855,53 @@ function sbHistSetWeek(w){
     sbHistWeek=w;sbHistReset();
 }
 // Site change: drop any in-flight History load (it must not render) and clear the tab.
+// ==== (15.68.26) History request robustness ====
+// All History FCLM requests go through sbHistGet: at most SB_HIST_NET_MAX in flight (core reports queued ahead of
+// optional ones), a per-request timeout, and up to 2 retries with a short backoff (not for HTTP 401/403: session).
+const SB_HIST_NET_MAX=16;   // History FCLM requests in flight at once (was up to ~50 with 2 shifts x ~25 reports)
+const SB_HIST_RETRY_MS=[800,2000];
+const SB_HIST_REQ_TIMEOUT=45000;
+const SB_HIST_CORE_KEYS=['ppr','stow','palletStow','pick','obDock','toFluidLoad','toDock','palletizeTote','icqa','obNtp'];
+let sbHistNetActive=0;
+const sbHistNetQ=[[],[]];   // [core waiters, optional waiters]
+function sbHistNetSlot(pri){if(sbHistNetActive<SB_HIST_NET_MAX){sbHistNetActive++;return Promise.resolve();}return new Promise(r=>sbHistNetQ[pri?1:0].push(r));}
+function sbHistNetFree(){const n=sbHistNetQ[0].shift()||sbHistNetQ[1].shift();if(n)n();else sbHistNetActive=Math.max(0,sbHistNetActive-1);}
+function sbHistOnce(u){let t;return Promise.race([fetchHTML(u),new Promise((_,rej)=>{t=setTimeout(()=>rej(new Error('timeout after '+(SB_HIST_REQ_TIMEOUT/1000)+'s')),SB_HIST_REQ_TIMEOUT);})]).finally(()=>clearTimeout(t));}
+async function sbHistGet(k,u){
+    const pri=SB_HIST_CORE_KEYS.indexOf(k)===-1?1:0;let last=null;
+    for(let a=0;a<=SB_HIST_RETRY_MS.length;a++){
+        if(a){if(last&&/HTTP 40[13]\b/.test(last.message||''))break;await new Promise(r=>setTimeout(r,SB_HIST_RETRY_MS[a-1]));}
+        await sbHistNetSlot(pri);
+        try{return await sbHistOnce(u);}catch(e){last=e;}finally{sbHistNetFree();}
+    }
+    throw last||new Error('request failed');
+}
+// Which report keys each History section depends on. A failure outside them never marks that section.
+const SB_HIST_SEC_KEYS={ib:['ppr','stow','palletStow'],da:['ppr','pick','obDock','toFluidLoad','toDock','palletizeTote'],icqa:['ppr','icqa'],hours:['ppr','adminHr','tld'],lc:['stow','pick']};
+// true when shift summary r has a failed report among keys (site=true: the Site CPLH window fetch). Entries without
+// failKeys (older cache) fall back to r.failed.
+function sbHistFailedIn(r,keys,site){if(!r)return false;const k=r.failKeys;if(!Array.isArray(k))return!!r.failed;if(k.indexOf('all')!==-1)return true;if(site)return!!r.failSite;return(keys||[]).some(x=>k.indexOf(x)!==-1);}
+// Report key -> the group name shown in the status line.
+function sbHistFailGroup(f){
+    if(!f)return'';if(f.k==='all')return'all reports';if(/Site window/.test(f.tag||''))return'Site';if(f.k==='adapt')return'LC levels';
+    const G={ppr:'PPR (Inbound/DA/ICQA/Onboarding)',stow:'Inbound',palletStow:'Inbound',pick:'DA',obDock:'DA',toFluidLoad:'DA',toDock:'DA',palletizeTote:'DA',icqa:'ICQA',caseStowReserve:'Case Stow to Reserve',adminHr:'HOURS',tld:'HOURS'};
+    return G[f.k]||((typeof SB_TRAIN_REPORTS==='object'&&f.k in SB_TRAIN_REPORTS)?'Training':f.k);
+}
+// list = [{label, info:[{k,pid,reason,tag}]}] -> {text (status line), tip (tooltip, one line per shift)}.
+function sbHistFailSummary(list){
+    const text=(list||[]).map(x=>x.label+' ('+[...new Set((x.info||[]).map(sbHistFailGroup))].filter(Boolean).join(', ')+')').join('; ');
+    const tip=(list||[]).map(x=>x.label+': '+(x.info||[]).map(f=>f.k+(f.pid&&f.pid!=='-'?' ['+f.pid+']':'')+(/Site window/.test(f.tag||'')?' (Site window)':'')+' '+f.reason).join('; ')).join('\n');
+    return{text,tip};
+}
+// Last History load (memory only, never stored): lets "Retry failed shifts" refetch just the failed shifts.
+let sbHistLast=null;
 function sbHistReset(){
     sbHistGen++;sbHistBusy=false;
     const el=document.getElementById('hist-content');if(el)el.innerHTML='';
     setEl('hist-status','');setEl('hist-title',sbHistWeek==='prior'?'Prior Week History':'Week-to-Date History');
     const btn=document.getElementById('btn-fetch-history');
     if(btn){btn.disabled=false;btn.textContent='\u25B6 Fetch History';btn.classList.remove('btn-fetching');}
+    sbHistLast=null;{const rb=document.getElementById('btn-hist-retry');if(rb){rb.style.display='none';rb.disabled=false;}}   // (15.68.26)
     if(document.getElementById('tab-history')?.classList.contains('active'))sbHistPrompt();
 }
 // (15.68.23) History LC rows: one parent row (department LC total) and its child rows (LC1..LC5, unknown).
@@ -1905,17 +1946,18 @@ function sbHistRender(site,shifts,sums){
     const D='\u2014',DOW=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
     const md=s=>{const p=s.iso.split('-');return(+p[1])+'/'+(+p[2]);};
     // (15.68.12) get(s) = the summary a section reads for shift s (IB: the summary; DA: its .da plus failed).
-    const ibGet=s=>sums.get(s),daGet=s=>{const r=sums.get(s);return r?Object.assign({},r.da||{},{failed:r.failed}):r;};
-    const siteGet=s=>{const r=sums.get(s);return r?Object.assign({},r.site||{},{failed:r.failed}):r;};   // (15.68.13)
-    const icqaGet=s=>{const r=sums.get(s);return r?Object.assign({},r.icqa||{},{failed:r.failed}):r;};   // (15.68.16)
-    const lcGet=s=>{const r=sums.get(s);if(!r)return r;const C=r.lc||{},o={signal:!!C.signal,failed:r.failed};['ib','da'].forEach(d=>{const v=C[d];[1,2,3,4,5,'unk','tot'].forEach(k=>{o[d+k]=v?v[k]:null;});});return o;};   // (15.68.21)
+    const HF=sbHistFailedIn,SK=SB_HIST_SEC_KEYS;   // (15.68.26) per-section failure flags
+    const ibGet=s=>{const r=sums.get(s);return r?Object.assign({},r,{failed:HF(r,SK.ib)}):r;},daGet=s=>{const r=sums.get(s);return r?Object.assign({},r.da||{},{failed:HF(r,SK.da)}):r;};
+    const siteGet=s=>{const r=sums.get(s);return r?Object.assign({},r.site||{},{failed:HF(r,[],true)}):r;};   // (15.68.13)
+    const icqaGet=s=>{const r=sums.get(s);return r?Object.assign({},r.icqa||{},{failed:HF(r,SK.icqa)}):r;};   // (15.68.16)
+    const lcGet=s=>{const r=sums.get(s);if(!r)return r;const C=r.lc||{},o={signal:!!C.signal,failed:HF(r,SK.lc)||!!C.adaptFailed};['ib','da'].forEach(d=>{const v=C[d];[1,2,3,4,5,'unk','tot'].forEach(k=>{o[d+k]=v?v[k]:null;});});return o;};   // (15.68.21)
     // (15.68.21) LEARNING CURVE HOURS rows: [label, key, decimals, tip]; key = ib|da + level|unk|tot.
     const LC_ROWS=[];[['ib','Stow','Case Transfer In (1003035)'],['da','Pick','Transfer Out Pick (1003065)']].forEach(([d,n,rep])=>{
         [1,2,3,4,5].forEach(l=>LC_ROWS.push([n+' LC'+l+' hrs',d+l,2,rep+' Total paid hours of associates at Level '+l+' (FCLM LC Toolkit / ADAPT level for that process and function). Week to Date = sum of the shifts.']));
         LC_ROWS.push([n+' LC unknown hrs',d+'unk',2,rep+' hours of associates with no level found (lookup failed or no ADAPT level for that function), kept so the total equals the report.']);
         LC_ROWS.push([n+' LC total hrs',d+'tot',2,rep+' Total paid hours of every associate row in the report (LC1-LC5 + unknown).']);
     });
-    const hoursGet=s=>{const r=sums.get(s);return r?Object.assign({},r.hours||{},{failed:r.failed}):r;};   // (15.68.18)
+    const hoursGet=s=>{const r=sums.get(s);return r?Object.assign({},r.hours||{},{failed:HF(r,SK.hours)}):r;};   // (15.68.18)
     // (15.68.18) HOURS rows. To add a row: add [label, key, decimals, tip] here, the key to sbHistSummarizeHours and
     // sbHistHoursTotals. A null value (its report failed) shows '\u2014' (fmt).
     const HOURS_ROWS=[
@@ -1988,7 +2030,7 @@ function sbHistRender(site,shifts,sums){
     // (15.68.23) LC rows under Total Hours: parent (dept LC total, arrow button) + hidden-by-default children.
     const lcTot=sbHistLcTotals(shifts.map(lcGet)),lcOpen=sbHistLcPrefGet();
     // (15.68.24) Training hrs (parent, collapsible) -> group rows -> function rows; then Learning + Training hrs.
-    const trainGet=s=>{const r=sums.get(s);if(!r)return r;const T=r.train,o={signal:!!(T&&T.signal),failed:r.failed};o.trtot=T?T.tot:null;
+    const trainGet=s=>{const r=sums.get(s);if(!r)return r;const T=r.train,o={signal:!!(T&&T.signal),failed:HF(r,SB_TRAIN_GROUPS.flatMap(g=>g.reports))};o.trtot=T?T.tot:null;
         SB_TRAIN_GROUPS.forEach(g=>{const G=T&&T.groups[g.key];o['tr_'+g.key]=(G&&G.tot!=null)?G.tot:null;g.fns.forEach((n,i)=>{o['tr_'+g.key+'_'+i]=(G&&G.fns)?G.fns[i]:null;});});
         const ln=r.hours?r.hours.lrn:null;o.lrntr=(ln!=null&&o.trtot!=null)?Math.round((ln+o.trtot)*100)/100:null;return o;};
     const trTot=sbHistLcTotals(shifts.map(trainGet));
@@ -2026,13 +2068,14 @@ function sbHistRender(site,shifts,sums){
 }
 // The History fetch button. Completed shifts come from the cache when present; the rest are fetched
 // SB_HIST_CONCURRENCY at a time. A load for a site that is no longer selected never renders.
-async function sbHistLoad(){
-    if(sbHistBusy)return;
+async function sbHistLoad(retry){   // (15.68.26) retry=true: refetch only the shifts that failed in the last load
+    if(sbHistBusy)return;retry=retry===true;
     const siteNow=()=>(document.getElementById('site-select')?.value)||loadConfig().site;
     const site=siteNow(),week=sbHistWeek,prior=week==='prior',gen=++sbHistGen;sbHistBusy=true;
     const live=()=>gen===sbHistGen&&siteNow()===site&&sbHistWeek===week;   // (15.68.13) + week
     const btn=document.getElementById('btn-fetch-history');
     if(btn){btn.disabled=true;btn.textContent='\u23F3 Loading...';btn.classList.add('btn-fetching');}
+    const rbtn=document.getElementById('btn-hist-retry');if(rbtn)rbtn.disabled=true;
     try{
         setEl('hist-title',site+' History \u2014 '+(prior?'Prior Week':'Week to Date'));
         const shifts=sbHistShifts(site,new Date(),loadConfig(),prior?-1:0);
@@ -2042,29 +2085,41 @@ async function sbHistLoad(){
         const sums=new Map();let done=0,fromCache=0,failed=0;
         const tick=()=>{if(live())setEl('hist-status','Loading '+done+'/'+started.length);};
         started.forEach(s=>{if(prior||s.state!=='done')return;const c=sbHistCacheGet(s);if(c){sums.set(s,c);done++;fromCache++;}});
+        const failedList=[];let reused=0;   // (15.68.26)
+        if(retry&&sbHistLast&&sbHistLast.site===site&&sbHistLast.week===week)started.forEach(s=>{if(sums.has(s)||s.state!=='done')return;const p=sbHistLast.map.get(sbHistKey(site,s.iso,s.type));if(p&&!p.failed&&!(p.lc&&p.lc.adaptFailed)){sums.set(s,p);done++;reused++;}});
         tick();
         const todo=started.filter(s=>!sums.has(s));
         await sbHistPool(todo,SB_HIST_CONCURRENCY,async s=>{
             if(!live())return;
-            const fail=[],failS=[];let res={};const sortSite=sbHistSortSite(),trKeys=sbHistTrainKeys(sortSite);   // (15.68.24)   // (15.68.18) failS = the shift fetch's own failures (HOURS)
+            const tag=s.iso+' '+s.type,info=[],get=(k,u)=>sbHistGet(k,u);   // (15.68.26) limiter + retry; failure details
+            const fail=[],failS=[];let res={};const sortSite=sbHistSortSite(),trKeys=sbHistTrainKeys(sortSite);   // (15.68.24)
             let siteRes={};   // (15.68.13) Site CPLH window, fetched alongside the shift reports
-            try{[res,siteRes]=await Promise.all([fetchPeriod(site,s.start,s.sched.full,{only:SB_HIST_REPORTS.concat(trKeys),fail:failS,lcRows:['stow','pick'],trainOf:SB_HIST_TRAIN_OF}),fetchPeriod(site,s.start,sbSiteCplhSched(s.sched),{only:SB_HIST_SITE_REPORTS,fail:fail})]);}catch(e){fail.push('all');failS.push('all');}
-            fail.push(...failS);
-            const sum=sbHistSummarize(res);sum.site=sbHistSummarizeSite(siteRes);sum.hours=sbHistSummarizeHours(res,failS);sum.train=sbHistSummarizeTraining(res,failS,sortSite);sum.failed=fail.length>0;
+            try{[res,siteRes]=await Promise.all([fetchPeriod(site,s.start,s.sched.full,{only:SB_HIST_REPORTS.concat(trKeys),fail:failS,lcRows:['stow','pick'],trainOf:SB_HIST_TRAIN_OF,get,tag,failInfo:info}),fetchPeriod(site,s.start,sbSiteCplhSched(s.sched),{only:SB_HIST_SITE_REPORTS,fail:fail,get,tag:tag+' (Site window)',failInfo:info})]);}
+            catch(e){const why=(e&&e.message)||String(e);console.warn('[SB-HIST] shift fetch threw: shift='+tag+' reason='+why);info.push({k:'all',pid:'-',reason:why,tag});fail.push('all');failS.push('all');}
+            const siteFail=fail.slice();fail.push(...failS);
+            const sum=sbHistSummarize(res);sum.site=sbHistSummarizeSite(siteRes);sum.hours=sbHistSummarizeHours(res,failS);sum.train=sbHistSummarizeTraining(res,failS,sortSite);
+            sum.failKeys=[...new Set(failS)];sum.failSite=siteFail.length>0;sum.failed=fail.length>0;   // (15.68.26) per-section isolation
             try{sum.lc=live()?await sbHistLcHours(site,s,res,failS):{signal:false};}catch(e){console.warn('[SB-HIST-LC] failed',e);sum.lc={signal:false,adaptFailed:1};}   // (15.68.21)
             ["stow","pick"].forEach(k=>{if(res[k])delete res[k].lcRows;});   // employee rows are not kept
-            if(sum.failed)failed++;
-            if(!prior&&s.state==='done'&&sbHistAny(sum)&&!sum.failed&&!(sum.lc&&sum.lc.adaptFailed))sbHistCachePut(s,sum);   // (15.68.21) not cached when a level lookup failed
+            if(sum.lc&&sum.lc.adaptFailed)info.push({k:'adapt',pid:'ADAPT',reason:sum.lc.adaptFailed+' associate level lookup(s) failed',tag});
+            if(sum.failed||(sum.lc&&sum.lc.adaptFailed)){failed++;failedList.push({s,info});}
+            if(!prior&&s.state==='done'&&sbHistAny(sum)&&!sum.failed&&!(sum.lc&&sum.lc.adaptFailed))sbHistCachePut(s,sum);   // never cached with a failure
             sums.set(s,sum);done++;tick();
         });
         if(!live())return;
         sbHistRender(site,shifts,sums);
+        sbHistLast={site,week,map:new Map(started.filter(s=>sums.has(s)).map(s=>[sbHistKey(site,s.iso,s.type),sums.get(s)]))};   // (15.68.26) memory only
+        const DW=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+        const fsum=sbHistFailSummary(failedList.map(x=>({label:DW[x.s.dow]+' '+(+x.s.iso.slice(5,7))+'/'+(+x.s.iso.slice(8,10))+' '+x.s.type,info:x.info})));
         const anyData=[...sums.values()].some(sbHistAny);
         setEl('hist-status',(todo.length&&!anyData)?'No data returned (FCLM session may have expired). Log in to FCLM, then click Fetch History again.':
-            '\u2713 Loaded '+new Date().toLocaleTimeString()+(fromCache?' \u00b7 '+fromCache+' from cache':'')+(failed?' \u00b7 '+failed+' shift(s) had a failed report':''));
+            '\u2713 Loaded '+new Date().toLocaleTimeString()+(fromCache?' \u00b7 '+fromCache+' from cache':'')+(reused?' \u00b7 '+reused+' kept from the last load':'')+(failed?' \u00b7 \u26A0 '+failed+' shift(s) had a failed report: '+fsum.text+'. Hover for details, or click Retry failed shifts.':''));
+        {const st=document.getElementById('hist-status');if(st)st.title=failed?fsum.tip:'';}
+        if(rbtn)rbtn.style.display=failed?'':'none';
+        if(failed)console.warn('[SB-HIST] failed shifts:\n'+fsum.tip);
     }catch(e){console.warn('[SB-HIST] load failed',e);if(live())setEl('hist-status','History load failed: '+((e&&e.message)||e));}
     finally{
-        if(gen===sbHistGen){sbHistBusy=false;if(btn&&btn.isConnected){btn.disabled=false;btn.textContent='\u25B6 Fetch History';btn.classList.remove('btn-fetching');}}
+        if(gen===sbHistGen){sbHistBusy=false;if(btn&&btn.isConnected){btn.disabled=false;btn.textContent='\u25B6 Fetch History';btn.classList.remove('btn-fetching');}if(rbtn&&rbtn.isConnected)rbtn.disabled=false;}
     }
 }
 
@@ -8564,6 +8619,7 @@ function buildHTML(){return `
 <main id="tab-history" class="tab-content"><div class="vrets-container">
 <div class="section-header"><h2 id="hist-title">Week-to-Date History</h2>
 <button id="btn-fetch-history" class="btn btn-primary" title="Loads every shift from this week's Sunday to now, Days and Nights (up to 14 shifts). Runs only when you click.">\u25B6 Fetch History</button>
+<button id="btn-hist-retry" class="btn" style="display:none;" title="Fetch again only the shifts whose reports failed in the last load">\u21BB Retry failed shifts</button>
 <span style="display:inline-flex;gap:0;"><button id="btn-hist-week-current" class="btn btn-small day-toggle active" style="border-radius:4px 0 0 4px;" title="Sunday to now (default)">Current Week</button><button id="btn-hist-week-prior" class="btn btn-small day-toggle" style="border-radius:0 4px 4px 0;" title="Last week, Sunday to Saturday. Not saved; fetched each time.">Prior Week</button></span>
 <span id="hist-status" class="meta-text"></span></div>
 <div id="hist-content"></div>
@@ -14325,6 +14381,7 @@ function initBoard(){
     document.getElementById('btn-fetch-vrets')?.addEventListener('click',()=>{trackUsage('vrets');fetchVRETsData();});
     // (15.68.11) History tab: on-demand fetch only. No usage ping for History loads (spec D-25).
     document.getElementById('btn-fetch-history')?.addEventListener('click',()=>{sbHistLoad();});
+document.getElementById('btn-hist-retry')?.addEventListener('click',()=>{sbHistLoad(true);});   // (15.68.26)
 document.getElementById('btn-hist-week-current')?.addEventListener('click',()=>sbHistSetWeek('current'));   // (15.68.13)
 document.getElementById('btn-hist-week-prior')?.addEventListener('click',()=>sbHistSetWeek('prior'));
     // ICQA tab: click-only fetch (usage ping on the deliberate click) + persisted fallback target.
