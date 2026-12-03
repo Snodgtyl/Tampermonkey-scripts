@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDC Sync Board
 // @namespace    https://fclm-portal.amazon.com
-// @version      15.68.14
+// @version      15.68.15
 // @description  Full shift sync board dashboard on FCLM - IB/OB/Sort metrics, CPLH, Support Teams
 // @author       snodgtyl
 // @updateURL    https://raw.githubusercontent.com/Snodgtyl/Tampermonkey-scripts/main/SDCSyncBoard.user.js
@@ -338,7 +338,7 @@ const FASTSTART_LOG_KEY='syncboard_fastStartLog_v1';
 // as the SOS / Fast Start posts (no Google, no third-party storage — Amazon-friendly). The URL is
 // baked in as the DEFAULT so tracking runs for every user with no Settings step; a Settings field
 // remains an optional per-browser override. Blank = tracking disabled. ---
-const SB_VERSION='15.68.14';   // keep in sync with the @version header; recorded on each usage ping
+const SB_VERSION='15.68.15';   // keep in sync with the @version header; recorded on each usage ping
 const METRICS_URL_KEY='syncboard_metrics_url';
 // Usage Slack webhook, lightly obfuscated (base64 of the trigger path, reassembled at runtime) so
 // it isn't a plainly-greppable URL in the shared file — NOT security, just out of plain sight.
@@ -1131,19 +1131,51 @@ function sbFnColRole(label){
     return null;
 }
 // First value of each role in a row. cols = [{col,val}] (val NaN for a blank cell -> 0).
+// (15.68.15) A label with TOTAL wins over an earlier one of the same role (e.g. EACH-Total UNIT over
+// EACH-Small UNIT, Paid Hours Total over Paid Hours Small).
 function sbFnPickRoles(labels,cols){
-    const out={};
-    (cols||[]).forEach(c=>{const r=sbFnColRole((labels||[])[c.col]);if(r&&!(r in out))out[r]=isNaN(c.val)?0:c.val;});
+    const out={},tot={};
+    (cols||[]).forEach(c=>{
+        const lab=(labels||[])[c.col]||'',r=sbFnColRole(lab);if(!r)return;
+        const t=/\bTOTAL\b/.test(lab);
+        if(!(r in out)||(t&&!tot[r])){out[r]=isNaN(c.val)?0:c.val;if(t)tot[r]=1;}
+    });
     return out;
 }
-// One fn-rollup row read by its table's header. roles is {} when the table has no usable header.
+// (15.68.15) Grid column of every cell in a table, honouring rowspan and colspan (a cell spanning
+// rows below shifts those rows right, e.g. the Function cell over the Size rows). Map cell -> column.
+function sbFnTableGrid(tbl){
+    const occ=[],colOf=new Map();
+    Array.from((tbl&&tbl.rows)||[]).forEach((r,ri)=>{
+        occ[ri]=occ[ri]||[];let c=0;
+        Array.from(r.cells||[]).forEach(cell=>{
+            while(occ[ri][c])c++;
+            const cs=Math.max(1,(cell.colSpan|0)||1),rs=Math.max(1,(cell.rowSpan|0)||1);
+            colOf.set(cell,c);
+            for(let i=0;i<rs;i++){occ[ri+i]=occ[ri+i]||[];for(let j=0;j<cs;j++)occ[ri+i][c+j]=1;}
+            c+=cs;
+        });
+    });
+    return colOf;
+}
+// (15.68.15) The td.numeric cells of a row in order, a blank cell kept as 0 (dropping blanks shifted
+// every later column: blank Paid Hours made Jobs read EACH UNIT).
+function sbFnRowNums(tr){
+    const out=[];if(!tr)return out;
+    tr.querySelectorAll('td.numeric').forEach(c=>{const t=String(c.textContent||'').replace(/,/g,'').trim();const v=parseFloat(t);out.push(isNaN(v)?0:v);});
+    return out;
+}
+// One fn-rollup row read by its table's header on the table grid. roles is {} when the table has no usable header.
 function sbFnReadRow(tr){
+    const tbl=tr&&tr.closest?tr.closest('table'):null;
+    const colOf=tbl?sbFnTableGrid(tbl):null;
     const cols=[];let col=0;
     Array.from((tr&&tr.cells)||[]).forEach(td=>{
-        if(String(td.className||'').indexOf('numeric')!==-1){const t=String(td.textContent||'').replace(/,/g,'').trim();cols.push({col,val:t===''?NaN:parseFloat(t)});}
-        col+=Math.max(1,(td.colSpan|0)||1);
+        const at=(colOf&&colOf.has(td))?colOf.get(td):col;
+        if(String(td.className||'').indexOf('numeric')!==-1){const t=String(td.textContent||'').replace(/,/g,'').trim();cols.push({col:at,val:t===''?NaN:parseFloat(t)});}
+        col=at+Math.max(1,(td.colSpan|0)||1);
     });
-    const tbl=tr&&tr.closest?tr.closest('table'):null;let head=[];
+    let head=[];
     if(tbl){
         if(tbl.tHead&&tbl.tHead.rows&&tbl.tHead.rows.length)head=Array.from(tbl.tHead.rows);
         else{for(const r of Array.from(tbl.rows||[])){const cs=Array.from(r.cells||[]);if(!cs.length||cs.some(c=>String(c.tagName||'').toUpperCase()!=='TH'))break;head.push(r);}}
@@ -1155,7 +1187,8 @@ function sbFnReadRow(tr){
 // link row (the walk the Fluid Load - Tote reader uses). null when absent.
 function sbFnBlockTotalRow(doc,re){
     if(!doc)return null;
-    const isTotal=row=>Array.from(row.querySelectorAll('td')).some(td=>td.textContent.trim()==='Total');
+    // (15.68.15) a data row only: header rows also have a 'Total' cell (Paid Hours > Total).
+    const isTotal=row=>row.querySelectorAll('td.numeric').length>0&&Array.from(row.querySelectorAll('th,td')).some(td=>td.textContent.trim()==='Total');
     for(const tbl of Array.from(doc.querySelectorAll('table'))){
         const cap=(tbl.querySelector('caption')?.textContent||'').trim();
         if(!cap||!re.test(cap))continue;
@@ -1175,12 +1208,13 @@ function sbFnBlockTotalRow(doc,re){
 // We keep the original "Total jobs" basis (index 1) as the loaded-volume driver.
 function parseToFluidLoad(html){
     const {nums,headcount,doc,tr}=fnRollupTotalNums(html);
-    const paidHours=nums.length>=1?nums[0]:0;
-    // Old layout, by position: [paidHours, Jobs, JPH, EACH-UNIT, EACH-UPH, Case-UNIT, Case-UPH].
-    let jobs=nums.length>=2?Math.round(nums[1]):0;
-    let jph=nums.length>=3?nums[2]:0;
-    let eachUnits=nums.length>=4?Math.round(nums[3]):0;
-    let caseUnits=nums.length>=6?Math.round(nums[5]):0;
+    // Old layout, by position with blank cells kept (15.68.15): [paidHours, Jobs, JPH, EACH-UNIT, EACH-UPH, Case-UNIT, Case-UPH].
+    const rn=sbFnRowNums(tr);
+    let paidHours=rn.length>=1?rn[0]:0;
+    let jobs=rn.length>=2?Math.round(rn[1]):0;
+    let jph=0;
+    let eachUnits=rn.length>=4?Math.round(rn[3]):0;
+    let caseUnits=rn.length>=6?Math.round(rn[5]):0;
     // (15.68.14) By header: the Fluid Load - Case function's Total row first, then the tfoot Total row;
     // the positional read above stays only when neither has a readable Jobs header.
     {
@@ -1188,8 +1222,15 @@ function parseToFluidLoad(html){
         const cr=caseRow?sbFnReadRow(caseRow):null,tt=tr?sbFnReadRow(tr):null;
         const pick=(cr&&cr.roles.jobs!=null)?['Fluid Load - Case row',cr]:((tt&&tt.roles.jobs!=null)?['tfoot header',tt]:null);
         const pos={jobs,eachUnits,caseUnits};
-        if(pick){const R=pick[1].roles;jobs=Math.round(R.jobs);if(R.jph!=null)jph=R.jph;if(R.eachUnit!=null)eachUnits=Math.round(R.eachUnit);if(R.caseUnit!=null)caseUnits=Math.round(R.caseUnit);}
-        console.warn('[SB-TO fluid] processId=01785143661476 source='+(pick?pick[0]:'tfoot positional (no Jobs header)')+' => jobs='+jobs+' each='+eachUnits+' cases='+caseUnits+' jph='+jph+' | positional jobs='+pos.jobs+' each='+pos.eachUnits+' cases='+pos.caseUnits+' | labels='+JSON.stringify(pick?pick[1].labels:(tt?tt.labels:[]))+' nums='+JSON.stringify(nums));
+        if(pick){const R=pick[1].roles;jobs=Math.round(R.jobs);if(R.eachUnit!=null)eachUnits=Math.round(R.eachUnit);if(R.caseUnit!=null)caseUnits=Math.round(R.caseUnit);
+            // Paid hours: the report total (tfoot) as before (EOS Wash uses it), else this row; blank = 0.
+            if(tt&&tt.roles.hours!=null)paidHours=tt.roles.hours;else if(R.hours!=null)paidHours=R.hours;}
+        // (15.68.15) Loaded = Jobs; a blank Jobs falls back to Case UNIT, never EACH UNIT.
+        if(!(jobs>0)&&caseUnits>0)jobs=caseUnits;
+        // (15.68.15) TO Fluid Load Rate = loaded jobs / paid hours (the report's JPH basis), never a report
+        // cell (the JPH cell is blank in the new layout and the old index landed on EACH UNIT). 0 hours -> 0 (shown '\u2014').
+        jph=paidHours>0?jobs/paidHours:0;
+        console.warn('[SB-TO fluid] processId=01785143661476 source='+(pick?pick[0]:'tfoot positional (no Jobs header)')+' => jobs='+jobs+' each='+eachUnits+' cases='+caseUnits+' hrs='+paidHours+' jph='+jph+' | positional jobs='+pos.jobs+' each='+pos.eachUnits+' cases='+pos.caseUnits+' | labels='+JSON.stringify(pick?pick[1].labels:(tt?tt.labels:[]))+' nums='+JSON.stringify(nums));
         if(caseUnits>0&&jobs>0&&Math.abs(jobs-caseUnits)>Math.max(5,caseUnits*0.05))console.warn('[SB-TO fluid] CHECK: Fluid Load jobs '+jobs+' differ from Case UNIT '+caseUnits);
     }
     // LOADED FLUID TOTES: the "Fluid Load - Tote" FUNCTION block's Total-row Tote-UNIT. These totes
@@ -1207,7 +1248,7 @@ function parseToFluidLoad(html){
             const tds=row.querySelectorAll('td');
             if(Array.from(tds).some(td=>td.textContent.trim()==='Total')){
                 const n=[];tds.forEach(td=>{if(td.className.indexOf('numeric')!==-1){const v=parseFloat(td.textContent.replace(/,/g,''));if(!isNaN(v))n.push(v);}});
-                {const rr=sbFnReadRow(row);if(rr.roles.toteUnit!=null)fluidToteUnits=Math.round(rr.roles.toteUnit);else if(n.length>=6)fluidToteUnits=Math.round(n[5]);}   // (15.68.14) Tote UNIT by header, else idx5
+                {const rr=sbFnReadRow(row),rn5=sbFnRowNums(row);if(rr.roles.toteUnit!=null)fluidToteUnits=Math.round(rr.roles.toteUnit);else if(rn5.length>=6)fluidToteUnits=Math.round(rn5[5]);}   // (15.68.15) Tote UNIT by header, else idx5 with blanks kept
                 break;
             }
         }
@@ -1220,10 +1261,10 @@ function parseToFluidLoad(html){
 // index 1, e.g. 2209). Added to DA loaded volume + Site CPLH alongside the Fluid Load totes.
 // 0/absent on sites without this report.
 function parsePalletizeTote(html){
-    const {nums,headcount,tr}=fnRollupTotalNums(html);
-    const paidHours=nums.length>=1?nums[0]:0;
-    const ph=tr?sbFnReadRow(tr).roles:{};   // (15.68.14) Jobs by header, else idx1
-    const jobs=ph.jobs!=null?Math.round(ph.jobs):(nums.length>=2?Math.round(nums[1]):0);
+    const {headcount,tr}=fnRollupTotalNums(html);
+    const ph=tr?sbFnReadRow(tr).roles:{},rn=sbFnRowNums(tr);   // (15.68.15) by header, else by position with blanks kept
+    const paidHours=ph.hours!=null?ph.hours:(rn.length>=1?rn[0]:0);
+    const jobs=ph.jobs!=null?Math.round(ph.jobs):(rn.length>=2?Math.round(rn[1]):0);
     if(jobs>0)dbg('[SB-PalletizeTote] jobs='+jobs+' hrs='+paidHours+' hc='+headcount);
     return{jobs,directHours:paidHours,headcount};
 }
@@ -1246,15 +1287,15 @@ function parseObNtp(html){
 // e.g. [0.04, 10, 285.71, 389, 11114.29, 10, 285.71] -> cases=389, pallets=10.
 function parseToDock(html){
     const {nums,headcount,tr}=fnRollupTotalNums(html);
-    const paidHours=nums.length>=1?nums[0]:0;
-    const dh=tr?sbFnReadRow(tr).roles:{};   // (15.68.14) Jobs / Case UNIT / Pallet UNIT by header, else by index
-    const jobs=dh.jobs!=null?Math.round(dh.jobs):(nums.length>=2?Math.round(nums[1]):0);
+    const dh=tr?sbFnReadRow(tr).roles:{},rn=sbFnRowNums(tr);   // (15.68.15) by header, else by position with blanks kept
+    const paidHours=dh.hours!=null?dh.hours:(rn.length>=1?rn[0]:0);
+    const jobs=dh.jobs!=null?Math.round(dh.jobs):(rn.length>=2?Math.round(rn[1]):0);
     // Primary read keeps the confirmed layout [paidHours,Jobs,JPH,Case-UNIT,Case-UPH,Pallet-UNIT,
     // Pallet-UPH]: Case-UNIT=idx3 (the pallet-loaded cases we feed into OB loaded volume),
     // Pallet-UNIT=idx5. idx3 is fragile if the report's numeric columns shift, so emit a loud
     // console.warn below so the live value is always visible/verifiable.
-    const caseUnits=dh.caseUnit!=null?Math.round(dh.caseUnit):(nums.length>=4?Math.round(nums[3]):0);
-    const palletUnits=dh.palletUnit!=null?Math.round(dh.palletUnit):(nums.length>=6?Math.round(nums[5]):0);
+    const caseUnits=dh.caseUnit!=null?Math.round(dh.caseUnit):(rn.length>=4?Math.round(rn[3]):0);
+    const palletUnits=dh.palletUnit!=null?Math.round(dh.palletUnit):(rn.length>=6?Math.round(rn[5]):0);
     console.warn('[SB-TO dock] processId=1003022 nums='+JSON.stringify(nums)+' source='+(dh.caseUnit!=null?'header':'index')+' => caseUnits='+caseUnits+' palletUnits='+palletUnits+' jobs='+jobs+' hrs='+paidHours+' hc='+headcount);
     if(caseUnits>0||palletUnits>0)dbg('[SB-TO dock] pallets='+palletUnits+' cases='+caseUnits+' jobs='+jobs+' hrs='+paidHours+' hc='+headcount);
     return{caseUnits,palletUnits,jobs,directHours:paidHours,headcount};
@@ -7043,7 +7084,7 @@ function renderOB(m){
     const load3=p3.periodLoaded!=null?p3.periodLoaded:p3.loadedUnits;
     setEl('ob-loadp-p1',fmt(load1));setEl('ob-loadp-p2',fmt(load2));setEl('ob-loadp-p3',fmt(load3));setEl('ob-loadp-total',fmt(f.loadedUnits));
     // TO Fluid Load Rate (JPH): per-period from each window's fluidLoadRate; Total = full-shift.
-    setEl('ob-floadrate-p1',fmt(p1.fluidLoadRate,1));setEl('ob-floadrate-p2',fmt(p2.fluidLoadRate,1));setEl('ob-floadrate-p3',fmt(p3.fluidLoadRate,1));setEl('ob-floadrate-total',fmt(f.fluidLoadRate,1));
+    {const fr=v=>v>0?fmt(v,1):'\u2014';setEl('ob-floadrate-p1',fr(p1.fluidLoadRate));setEl('ob-floadrate-p2',fr(p2.fluidLoadRate));setEl('ob-floadrate-p3',fr(p3.fluidLoadRate));setEl('ob-floadrate-total',fr(f.fluidLoadRate));}   // (15.68.15) no hours -> \u2014
     // Conditional format Loaded per Period cells vs targets (per-period target = goal / #periods)
     if(obG>0){const periods=loadConfig().schedType==='4Q'?4:3;const cc2=cfColors();const perTgt=obG/periods;
         [['ob-loadp-p1',load1,perTgt],['ob-loadp-p2',load2,perTgt],['ob-loadp-p3',load3,perTgt],['ob-loadp-total',f.loadedUnits,obG]].forEach(([id,act,tgt])=>{
