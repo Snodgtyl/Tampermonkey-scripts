@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDC Sync Board
 // @namespace    https://fclm-portal.amazon.com
-// @version      15.68.26
+// @version      15.68.28
 // @description  Full shift sync board dashboard on FCLM - IB/OB/Sort metrics, CPLH, Support Teams
 // @author       snodgtyl
 // @updateURL    https://raw.githubusercontent.com/Snodgtyl/Tampermonkey-scripts/main/SDCSyncBoard.user.js
@@ -105,25 +105,27 @@ const SITES = ['KRB3','KRB1','KRB2','KRB4','KRB5','KRB6','ATL7','AVP8','FTW8','H
 const SB_DEBUG = (()=>{try{return localStorage.getItem('syncboard_debug')==='1';}catch(e){return false;}})();
 function dbg(...args){if(SB_DEBUG)console.log(...args);}
 
+// (15.68.28) P3 STARTS 30 MINUTES AFTER P2 ENDS at every site (that break is not tracked), so the period gap after P2 is a
+// real 30-minute break like the P1-P2 gap. P3 end, P1, P2 and full are unchanged. Saved Settings overrides still win.
 const SITE_SCHEDULES = {
-    KRB3: { days:{full:{sh:5,sm:45,eh:17,em:30},p1:{sh:6,sm:15,eh:9,em:45},p2:{sh:10,sm:15,eh:13,em:15},p3:{sh:13,sm:15,eh:16,em:45}}, nights:{full:{sh:17,sm:45,eh:5,em:30},p1:{sh:18,sm:15,eh:21,em:45},p2:{sh:22,sm:15,eh:1,em:15},p3:{sh:1,sm:15,eh:4,em:45}} },
-    KRB1: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:18,sm:0,eh:5,em:45},p1:{sh:18,sm:30,eh:22,em:0},p2:{sh:22,sm:1,eh:1,em:30},p3:{sh:1,sm:30,eh:5,em:0}} },
-    KRB2: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:18,sm:30,eh:6,em:15},p1:{sh:19,sm:0,eh:22,em:30},p2:{sh:22,sm:31,eh:2,em:0},p3:{sh:2,sm:0,eh:5,em:30}} },
-    KRB4: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:18,sm:0,eh:5,em:45},p1:{sh:18,sm:30,eh:22,em:0},p2:{sh:22,sm:1,eh:1,em:30},p3:{sh:1,sm:30,eh:5,em:0}} },
-    KRB6: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:18,sm:30,eh:6,em:15},p1:{sh:19,sm:0,eh:22,em:30},p2:{sh:22,sm:31,eh:2,em:0},p3:{sh:2,sm:0,eh:5,em:30}} },
-    ATL7: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:17,sm:30,eh:5,em:15},p1:{sh:18,sm:0,eh:21,em:30},p2:{sh:21,sm:31,eh:1,em:0},p3:{sh:1,sm:0,eh:4,em:30}} },
-    AVP8: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:18,sm:30,eh:6,em:15},p1:{sh:19,sm:0,eh:22,em:30},p2:{sh:22,sm:31,eh:2,em:0},p3:{sh:2,sm:0,eh:5,em:30}} },
-    HGR5: { days:{full:{sh:5,sm:0,eh:16,em:30},p1:{sh:5,sm:30,eh:9,em:0},p2:{sh:9,sm:1,eh:12,em:30},p3:{sh:12,sm:30,eh:15,em:45}}, nights:{full:{sh:16,sm:0,eh:5,em:45},p1:{sh:16,sm:30,eh:20,em:0},p2:{sh:20,sm:1,eh:23,em:30},p3:{sh:23,sm:30,eh:5,em:0}} },
-    QXX6: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:18,sm:30,eh:6,em:15},p1:{sh:19,sm:0,eh:22,em:30},p2:{sh:22,sm:31,eh:2,em:0},p3:{sh:2,sm:0,eh:5,em:30}} },
-    SAV7: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:18,sm:30,eh:6,em:15},p1:{sh:19,sm:0,eh:22,em:30},p2:{sh:22,sm:31,eh:2,em:0},p3:{sh:2,sm:0,eh:5,em:30}} },
+    KRB3: { days:{full:{sh:5,sm:45,eh:17,em:30},p1:{sh:6,sm:15,eh:9,em:45},p2:{sh:10,sm:15,eh:13,em:15},p3:{sh:13,sm:45,eh:16,em:45}}, nights:{full:{sh:17,sm:45,eh:5,em:30},p1:{sh:18,sm:15,eh:21,em:45},p2:{sh:22,sm:15,eh:1,em:15},p3:{sh:1,sm:45,eh:4,em:45}} },
+    KRB1: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:18,sm:0,eh:5,em:45},p1:{sh:18,sm:30,eh:22,em:0},p2:{sh:22,sm:1,eh:1,em:30},p3:{sh:2,sm:0,eh:5,em:0}} },
+    KRB2: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:18,sm:30,eh:6,em:15},p1:{sh:19,sm:0,eh:22,em:30},p2:{sh:22,sm:31,eh:2,em:0},p3:{sh:2,sm:30,eh:5,em:30}} },
+    KRB4: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:18,sm:0,eh:5,em:45},p1:{sh:18,sm:30,eh:22,em:0},p2:{sh:22,sm:1,eh:1,em:30},p3:{sh:2,sm:0,eh:5,em:0}} },
+    KRB6: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:18,sm:30,eh:6,em:15},p1:{sh:19,sm:0,eh:22,em:30},p2:{sh:22,sm:31,eh:2,em:0},p3:{sh:2,sm:30,eh:5,em:30}} },
+    ATL7: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:17,sm:30,eh:5,em:15},p1:{sh:18,sm:0,eh:21,em:30},p2:{sh:21,sm:31,eh:1,em:0},p3:{sh:1,sm:30,eh:4,em:30}} },
+    AVP8: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:18,sm:30,eh:6,em:15},p1:{sh:19,sm:0,eh:22,em:30},p2:{sh:22,sm:31,eh:2,em:0},p3:{sh:2,sm:30,eh:5,em:30}} },
+    HGR5: { days:{full:{sh:5,sm:0,eh:16,em:30},p1:{sh:5,sm:30,eh:9,em:0},p2:{sh:9,sm:1,eh:12,em:30},p3:{sh:13,sm:0,eh:15,em:45}}, nights:{full:{sh:16,sm:0,eh:5,em:45},p1:{sh:16,sm:30,eh:20,em:0},p2:{sh:20,sm:1,eh:23,em:30},p3:{sh:0,sm:0,eh:5,em:0}} },
+    QXX6: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:18,sm:30,eh:6,em:15},p1:{sh:19,sm:0,eh:22,em:30},p2:{sh:22,sm:31,eh:2,em:0},p3:{sh:2,sm:30,eh:5,em:30}} },
+    SAV7: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:18,sm:30,eh:6,em:15},p1:{sh:19,sm:0,eh:22,em:30},p2:{sh:22,sm:31,eh:2,em:0},p3:{sh:2,sm:30,eh:5,em:30}} },
     // Added for Hourly-tab support. Raw shift (SOS->EOS): FTW8 D 7:00-17:30 / N 19:00-5:30;
     // KRB5 D 7:00-17:30 / N 18:00-4:30; ONT9 D 6:30-17:00 / N 17:30-4:00. full = SOS-30 -> EOS+45
     // (matches the convention used by the other sites). Break/period boundaries are ESTIMATED from
     // the cadence of similar sites (~3.5h P1, ~3.5h P2, ~3h P3) and should be corrected once the
     // real meal/break times are confirmed.
-    FTW8: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:18,sm:30,eh:6,em:15},p1:{sh:19,sm:0,eh:22,em:30},p2:{sh:22,sm:31,eh:2,em:0},p3:{sh:2,sm:0,eh:5,em:30}} },
-    KRB5: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:17,sm:30,eh:5,em:15},p1:{sh:18,sm:0,eh:21,em:30},p2:{sh:21,sm:31,eh:1,em:0},p3:{sh:1,sm:0,eh:4,em:30}} },
-    ONT9: { days:{full:{sh:6,sm:0,eh:17,em:45},p1:{sh:6,sm:30,eh:10,em:0},p2:{sh:10,sm:1,eh:13,em:30},p3:{sh:13,sm:30,eh:17,em:0}}, nights:{full:{sh:17,sm:0,eh:4,em:45},p1:{sh:17,sm:30,eh:21,em:0},p2:{sh:21,sm:1,eh:0,em:30},p3:{sh:0,sm:30,eh:4,em:0}} },
+    FTW8: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:18,sm:30,eh:6,em:15},p1:{sh:19,sm:0,eh:22,em:30},p2:{sh:22,sm:31,eh:2,em:0},p3:{sh:2,sm:30,eh:5,em:30}} },
+    KRB5: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:17,sm:30,eh:5,em:15},p1:{sh:18,sm:0,eh:21,em:30},p2:{sh:21,sm:31,eh:1,em:0},p3:{sh:1,sm:30,eh:4,em:30}} },
+    ONT9: { days:{full:{sh:6,sm:0,eh:17,em:45},p1:{sh:6,sm:30,eh:10,em:0},p2:{sh:10,sm:1,eh:13,em:30},p3:{sh:14,sm:0,eh:17,em:0}}, nights:{full:{sh:17,sm:0,eh:4,em:45},p1:{sh:17,sm:30,eh:21,em:0},p2:{sh:21,sm:1,eh:0,em:30},p3:{sh:1,sm:0,eh:4,em:0}} },
 };
 // (15.63.0) Per-site shift overrides, auto-detected by the night's START day (local, 0=Sun..6=Sat).
 // When a site's Nights shift started on one of `dows`, `sched` replaces SITE_SCHEDULES[site].nights
@@ -299,8 +301,8 @@ const SORT_THROUGHPUT_KEYS=['sort20lb','sort5lb','sortEuro','sortManual'];
 const DC_NUMERATOR_FUNCTIONS=['SBC - Library Deep','Other Library Deep'];
 const DEFAULT_CONFIG = {
     site:'KRB3', shiftType:'Days', schedType:'3P',
-    days:{ full:{sh:5,sm:45,eh:17,em:30}, p1:{sh:6,sm:15,eh:9,em:45}, p2:{sh:10,sm:15,eh:13,em:15}, p3:{sh:13,sm:15,eh:16,em:45} },
-    nights:{ full:{sh:17,sm:45,eh:5,em:30}, p1:{sh:18,sm:15,eh:21,em:45}, p2:{sh:22,sm:15,eh:1,em:15}, p3:{sh:1,sm:15,eh:4,em:45} },
+    days:{ full:{sh:5,sm:45,eh:17,em:30}, p1:{sh:6,sm:15,eh:9,em:45}, p2:{sh:10,sm:15,eh:13,em:15}, p3:{sh:13,sm:45,eh:16,em:45} },
+    nights:{ full:{sh:17,sm:45,eh:5,em:30}, p1:{sh:18,sm:15,eh:21,em:45}, p2:{sh:22,sm:15,eh:1,em:15}, p3:{sh:1,sm:45,eh:4,em:45} },
     targets:{}
 };
 
@@ -339,7 +341,7 @@ const FASTSTART_LOG_KEY='syncboard_fastStartLog_v1';
 // as the SOS / Fast Start posts (no Google, no third-party storage — Amazon-friendly). The URL is
 // baked in as the DEFAULT so tracking runs for every user with no Settings step; a Settings field
 // remains an optional per-browser override. Blank = tracking disabled. ---
-const SB_VERSION='15.68.26';   // keep in sync with the @version header; recorded on each usage ping
+const SB_VERSION='15.68.28';   // keep in sync with the @version header; recorded on each usage ping
 const METRICS_URL_KEY='syncboard_metrics_url';
 // Usage Slack webhook, lightly obfuscated (base64 of the trigger path, reassembled at runtime) so
 // it isn't a plainly-greppable URL in the shared file — NOT security, just out of plain sight.
@@ -489,7 +491,7 @@ function sbInstallRecognize(){
 // Per-feature defaults (design §10, D-23). A release can ship a feature off by flipping its default.
 // This build returns the default only; the per-user syncboard_features_v1 overrides and the Settings
 // switches are added in task 5.5.
-const SB_FEATURE_DEFAULTS=Object.freeze({planner:true,clawSim:true,handoff:true,countdown:true,history:true,palette:true,autoWelcome:true,autoWhatsNew:true});
+const SB_FEATURE_DEFAULTS=Object.freeze({planner:true,clawSim:true,handoff:true,countdown:true,history:true,productiveTime:true,palette:true,autoWelcome:true,autoWhatsNew:true});
 function sbFeatureOn(id){return SB_FEATURE_DEFAULTS[id]===true;}
 // Fire-and-forget: fetch the remote @version and act if we're behind. Safe/no-throw.
 function checkForUpdate(){
@@ -2122,6 +2124,1007 @@ async function sbHistLoad(retry){   // (15.68.26) retry=true: refetch only the s
         if(gen===sbHistGen){sbHistBusy=false;if(btn&&btn.isConnected){btn.disabled=false;btn.textContent='\u25B6 Fetch History';btn.classList.remove('btn-fetching');}if(rbtn&&rbtn.isConnected)rbtn.disabled=false;}
     }
 }
+
+// ==== (15.68.27) PRODUCTIVE TIME TAB ====
+// SDC Productive Time v2.3.2, author dusmoyer (third party). The tool below is embedded as written, changed only for mounting:
+//   - ui(host) builds its UI inside the tab (host = #sb-pt-host) instead of a full-screen overlay; no close button;
+//   - no floating launcher button; its API is a local (SDCIdle) instead of window.SDCIdle; no window.__SDC_IDLE_* flags;
+//   - its element ids start with sbpt (were sdc) so they cannot collide with the standalone script;
+//   - the default site is the board's site; non-ASCII characters are written as \uXXXX escapes.
+// Storage keys sdcPT2_<SITE> (schedule / time zone) and sdcB5_<SITE> (Bottom 25 repeat history) are the tool's own and unchanged.
+// Nothing here runs at board start: sbPtMount() is called only when the Productive Time tab is first opened.
+function sbPtCreate(){
+  let SDCIdle;
+  const VERSION = '2.3.2';
+  let VOLN = 'Cases';   // volume column label for the current run: Cases (TOP/CTI), Units (Sort), Volume (mixed)
+  // ---- Site schedule & time zone. Standard SOS/EOS are the same network-wide; time zone differs by site.
+  const SCHED_DEFAULT = { day: ['07:00', '17:30', '14:00', '10:30'], night: ['19:00', '05:30', '02:00', '22:30'], brkLen: 30, lunLen: 30 };   // [SOS, EOS, break start, lunch start]
+  // Verified in Phone Tool (building city / time zone), Dec 2026
+  const SITES = { AVP8: 'America/New_York' /* Pittston PA */, HGR5: 'America/New_York' /* Shippensburg PA */, KRB1: 'America/Los_Angeles' /* San Bernardino CA */,
+    KRB2: 'America/New_York' /* Prince George VA */, KRB3: 'America/Phoenix' /* Phoenix AZ, no DST */, KRB4: 'America/Los_Angeles' /* Perris CA */,
+    KRB5: 'America/New_York' /* North East MD */, KRB6: 'America/Chicago' /* Aurora IL */, ONT9: 'America/Los_Angeles' /* Redlands CA */,
+    QXX6: 'America/Chicago' /* Elwood/Joliet IL */, SAV7: 'America/New_York' /* Pooler GA */, FTW8: 'America/Chicago' /* Dallas TX */ };
+  const TZS = [['America/New_York', 'Eastern'], ['America/Chicago', 'Central'], ['America/Denver', 'Mountain'], ['America/Phoenix', 'Arizona (no DST)'], ['America/Los_Angeles', 'Pacific']];
+  const _ls = window['local' + 'Storage'];
+  function siteCfg(wh) {
+    let saved = {}; try { saved = JSON.parse(_ls.getItem('sdcPT2_' + wh) || '{}'); } catch (e) {}
+    const tz = SITES[wh] || null;
+    const c = Object.assign({ tz: tz || 'America/New_York', tzConfirmed: !!tz }, JSON.parse(JSON.stringify(SCHED_DEFAULT)), saved);
+    c.schedSaved = !!saved.day;
+    for (const k of ['day', 'night']) { c[k] = (c[k] || []).slice(); for (let i = 0; i < 4; i++) if (!c[k][i]) c[k][i] = SCHED_DEFAULT[k][i]; }
+    c.brkLen = c.brkLen || 30; c.lunLen = c.lunLen || 30;
+    return c;
+  }
+  function saveSiteCfg(wh, c) { try { _ls.setItem('sdcPT2_' + wh, JSON.stringify({ tz: c.tz, tzConfirmed: true, day: c.day, night: c.night, brkLen: c.brkLen, lunLen: c.lunLen })); } catch (e) {} }
+  function siteNow(tz) {
+    const p = {}; new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
+      .formatToParts(new Date()).forEach(x => { p[x.type] = x.value; });
+    return new Date(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute, +p.second);
+  }
+  const tzAbbr = tz => { try { return new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'short' }).formatToParts(new Date()).find(x => x.type === 'timeZoneName').value; } catch (e) { return ''; } };
+  const hm = s => { const [h, m] = String(s).split(':').map(Number); return h * 60 + (m || 0); };
+  function atAfter(sos, hhmm) {                     // the first clock time hhmm at or after SOS (same shift)
+    const d = new Date(sos); d.setHours(Math.floor(hm(hhmm) / 60), hm(hhmm) % 60, 0, 0); if (d < sos) d.setDate(d.getDate() + 1); return d;
+  }
+  function stdWindow(base, type, sched) {           // SOS/EOS Dates for the shift that starts on base's calendar day
+    const [a, z] = sched[type], sos = new Date(base), eos = new Date(base);
+    sos.setHours(Math.floor(hm(a) / 60), hm(a) % 60, 0, 0); eos.setHours(Math.floor(hm(z) / 60), hm(z) % 60, 0, 0);
+    if (hm(z) <= hm(a)) eos.setDate(eos.getDate() + 1);
+    return { sos, eos };
+  }
+
+  // Each department: main process + linked processes. addAll = associates found only in a linked process are included too.
+  // A process a site doesn't run (e.g. no 20lb) just returns an empty report and is skipped \u2013 the run never stops for it.
+  const PROCS = { TOP: { id: '1003065', prefix: 'Transfer Out Pick', label: 'Transfer Out Pick', mgr: 'TOP manager' },
+                  CTI: { id: '1003035', prefix: 'Case Transfer In', label: 'Case Transfer In', mgr: 'IB manager', also: ['Case Stow To Reserve'], alsoIds: ['1002968'] },
+                  SORT: { id: '1785143578969', prefix: '20lb Sort', label: 'Sort (RC)', mgr: 'Sort manager', unit: 'EACH', addAll: true,
+                          also: ['5lb Sort', 'Manual Sort', 'Euro Sort', 'RC Sort Support', 'RC Sort', 'RC Presort'],
+                          alsoIds: ['1785143554504', '1785143512767', '1785143602512', '1785143618796', '1003009', '1003008'] },
+                  ICQA: { id: '1003030', prefix: 'IC-QA-CS', label: 'IC-QA', mgr: 'IC-QA manager', unit: 'none' } };
+  const DEF = { shift: 'all', tz: 'America/New_York', sched: SCHED_DEFAULT, eosAllowMin: 5, lunchMaxMin: 45, preSosMaxMin: 120, procs: ['TOP'], prefix: 'Transfer Out Pick', allowanceMin: 10, startupEnd: '', fsGoal: 13, brkGoal: 18, fsCap: 60, removeNonFC: true, bottomN: 5, bottomList: 25, vtoMin: 120, gapMin: 10, conc: 8, tolMin: 1, breakGapMaxMin: 180 };
+  const pad = n => String(n).padStart(2, '0');
+  const fmtD = d => `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
+  const isoD = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const parseYMD = s => { const a = String(s).replace(/-/g, '/').split('/').map(Number); return new Date(a[0], a[1] - 1, a[2]); };
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const r1 = x => Math.round(x * 10) / 10, r2 = x => Math.round(x * 100) / 100;
+
+  function windowFromUrl(u, tz) {
+    const p = new URL(u, location.origin).searchParams, span = p.get('spanType') || 'Day';
+    let s, e;
+    if (span === 'Intraday') {
+      s = parseYMD(p.get('startDateIntraday')); s.setHours(+(p.get('startHourIntraday') || 0), +(p.get('startMinuteIntraday') || 0), 0, 0);
+      e = parseYMD(p.get('endDateIntraday')); e.setHours(+(p.get('endHourIntraday') || 0), +(p.get('endMinuteIntraday') || 0), 0, 0);
+    } else if (span === 'Week') {
+      s = parseYMD(p.get('startDateWeek')); s.setDate(s.getDate() - s.getDay()); e = new Date(s); e.setDate(e.getDate() + 7);
+    } else if (span === 'Day') {
+      s = parseYMD(p.get('startDateDay')); e = new Date(s); e.setDate(e.getDate() + 1);
+    } else if (span === 'Month') {
+      s = parseYMD(p.get('startDateMonth')); s.setDate(1); e = new Date(s); e.setMonth(e.getMonth() + 1);
+    } else throw new Error('Run the Function Rollup with Day, Week, Month or Intraday.');
+    const now = siteNow(tz || DEF.tz); let live = false; if (e > now - 5 * 60e3) { e = now; live = true; }
+    return { wh: p.get('warehouseId'), processId: p.get('processId'), span, start: s, end: e, live };
+  }
+
+  function chunks(w) {             // one Time Details page per associate per 7 days
+    const out = []; let a = new Date(w.start);
+    while (a < w.end) { const b = new Date(a); b.setDate(b.getDate() + 7); out.push([new Date(a), b < w.end ? b : new Date(w.end)]); a = b; }
+    return out;
+  }
+
+  const tdUrl = (id, wh, a, b) => `/employee/timeDetails?employeeId=${id}&warehouseId=${wh}&spanType=Intraday` +
+    `&startDateIntraday=${encodeURIComponent(fmtD(a))}&startHourIntraday=${a.getHours()}&startMinuteIntraday=${a.getMinutes()}` +
+    `&endDateIntraday=${encodeURIComponent(fmtD(b))}&endHourIntraday=${b.getHours()}&endMinuteIntraday=${b.getMinutes()}`;
+
+  async function getText(u) {
+    let r;
+    try { r = await fetch(u, { credentials: 'include' }); }
+    catch (e) { throw new Error('AUTH'); }          // Midway redirect is cross-origin \u2192 fetch throws
+    if (r.type === 'opaqueredirect') throw new Error('AUTH');
+    if (r.status === 401 || /midway-auth/.test(r.url)) throw new Error('AUTH');
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.text();
+  }
+
+  function parseRollup(doc, unit) {
+    const emps = {};
+    doc.querySelectorAll('table[id^="function-"]').forEach(tb => {
+      const hr = [...tb.querySelectorAll('thead tr')];
+      let paidIdx = 8, itemStart = 9, caseIdx = -1, col = 0;
+      if (hr[0]) for (const c of hr[0].cells) {
+        const t = c.innerText.trim(), sp = c.colSpan || 1;
+        if (/^Paid Hours/i.test(t)) { paidIdx = col + sp - 1; itemStart = col + sp; }
+        col += sp;
+      }
+      if (hr[1] && unit !== 'none') { let off = 0; const pos = {}; for (const c of hr[1].cells) { pos[c.innerText.trim().toUpperCase()] = itemStart + off; off += c.colSpan || 1; }
+        if (unit === 'EACH') { for (const u of ['EACH-TOTAL', 'EACH', 'CASE']) if (pos[u] != null) { caseIdx = pos[u]; break; } }
+        else if (pos['CASE'] != null) caseIdx = pos['CASE']; }
+      tb.querySelectorAll('tr').forEach(r => {
+        if (/total/.test(r.className)) return;
+        const a = r.querySelector('a[href*="timeDetails"]'); const c = [...r.cells].map(x => x.innerText.trim());
+        if (!a || c.length < 9) return;
+        const n = s => parseFloat(String(s || '').replace(/,/g, '')) || 0, id = c[1];
+        const e = emps[id] || (emps[id] = { id, type: c[0], name: c[2], mgr: c[3], rollupPaid: 0, jobs: 0, cases: 0 });
+        e.rollupPaid += n(c[paidIdx]); e.jobs += n(c[itemStart]); if (caseIdx >= 0) e.cases += n(c[caseIdx]);
+      });
+    });
+    return Object.values(emps);
+  }
+
+  function pTime(t, ref) {
+    const m = String(t || '').match(/(\d{1,2})\/(\d{1,2})-(\d{1,2}):(\d{2}):(\d{2})/); if (!m) return null;
+    let y = ref.getFullYear(); const mo = +m[1] - 1;
+    if (mo - ref.getMonth() > 6) y--; else if (ref.getMonth() - mo > 6) y++;
+    return new Date(y, mo, +m[2], +m[3], +m[4], +m[5]);
+  }
+  const pDur = s => { const p = String(s || '').trim().split(':').map(Number); return p.length === 3 ? p[0] * 60 + p[1] + p[2] / 60 : (p[0] || 0) + (p[1] || 0) / 60; };
+
+  function parseTD(html, ref, lo, hi) {
+    const d = new DOMParser().parseFromString(html, 'text/html'), g = d.querySelector('table.ganttChart');
+    if (!g) return null;
+    const out = [];
+    g.querySelectorAll('tr').forEach(r => {
+      const cls = r.className || ''; if (!/clock-seg|function-seg/.test(cls)) return;
+      const c = [...r.cells].map(x => x.innerText.trim()), dur = pDur(c[3]); let s = pTime(c[1], ref);
+      let e = c[2] ? pTime(c[2], ref) : null; if (s && !e) e = new Date(s.getTime() + dur * 60000);
+      if (s && lo && s < lo) s = new Date(lo); if (e && hi && e > hi) e = new Date(hi);
+      if (s && e && e <= s) return;
+      out.push({ k: /clock-seg/.test(cls) ? 'clock' : 'func', cls: cls.replace(/clock-seg|function-seg/g, '').trim(), title: c[0], s, e });
+    });
+    return out;
+  }
+
+  function mergeContig(arr, sameKey) {
+    arr.sort((a, b) => a.s - b.s); const out = [];
+    for (const x of arr) { const p = out[out.length - 1]; if (p && sameKey(p, x) && Math.abs(x.s - p.e) <= 1000) p.e = x.e; else out.push({ ...x }); }
+    return out;
+  }
+
+  function classify(segs, w, cfg) {
+    const tol = cfg.tolMin * 60e3;
+    let sess = mergeContig(segs.filter(x => x.k === 'clock' && /\bon-clock\b/.test(x.cls) && !/un-paid/.test(x.cls) && x.s && x.e), () => true);
+    let shift = -1, prevE = null;
+    sess.forEach(x => {
+      if (prevE === null || (x.s - prevE) / 60e3 > cfg.breakGapMaxMin) shift++;
+      x.shift = shift; prevE = x.e; x.carryIn = Math.abs(x.s - w.start) <= tol; x.carryOut = x.e >= w.end - tol;
+    });
+    const sStart = {}; sess.forEach(x => { if (!(x.shift in sStart)) sStart[x.shift] = x.s; });
+    // Assign every shift to the STANDARD day/night window it overlaps most (not by clock-in time)
+    const sEnd = {}; sess.forEach(x => { sEnd[x.shift] = x.e; });
+    const info = {};
+    Object.keys(sStart).forEach(k => {
+      const ci = sStart[k], co = sEnd[k]; let best = null;
+      for (const off of [-1, 0, 1]) for (const ty of ['day', 'night']) {
+        const b = new Date(ci); b.setDate(b.getDate() + off); b.setHours(0, 0, 0, 0);
+        const { sos, eos } = stdWindow(b, ty, cfg.sched), ov = Math.max(0, Math.min(+co, +eos) - Math.max(+ci, +sos)), dist = Math.abs(ci - sos);
+        if (!best || ov > best.ov || (ov === best.ov && dist < best.dist)) best = { type: ty, sos, eos, ov, dist };
+      }
+      const sc = cfg.sched[best.type], bS = atAfter(best.sos, sc[2] || SCHED_DEFAULT[best.type][2]), lS = atAfter(best.sos, sc[3] || SCHED_DEFAULT[best.type][3]);
+      info[k] = Object.assign(best, { ci, co, brkS: bS, brkE: new Date(+bS + (cfg.sched.brkLen || 30) * 60e3), lunS: lS, lunE: new Date(+lS + (cfg.sched.lunLen || 30) * 60e3) });
+    });
+    const keep = s => !cfg.shift || cfg.shift === 'all' || (s != null && info[s] && info[s].type === cfg.shift);
+    sess = sess.filter(x => keep(x.shift));
+    sess.forEach((x, i) => { x.first = i === 0 || sess[i - 1].shift !== x.shift; x.last = i === sess.length - 1 || sess[i + 1].shift !== x.shift; });
+    const funcs = mergeContig(segs.filter(x => x.k === 'func' && x.s && x.e), (a, b) => a.title === b.title && a.cls === b.cls);
+    const res = [];
+    for (const f of funcs) {
+      const sx = sess.find(x => f.s >= x.s - tol && f.s < x.e) || null;
+      if (!sx && cfg.shift && cfg.shift !== 'all') continue;          // time outside the selected shift
+      const top = cfg.prefixes.some(px => f.title.startsWith(px)), min = (f.e - f.s) / 60e3;
+      let b;
+      if (!top) b = 'OTHER';
+      else if (/\bedited\b/.test(f.cls)) b = 'LABOR';            // pink = labor tracked (manager-assigned time) \u2013 paid, never idle
+      else if (/\bdirect\b/.test(f.cls) && !/indirect/.test(f.cls)) b = 'PRODUCTIVE';
+      else if (!sx) b = 'MID';
+      else {
+        const atS = Math.abs(f.s - sx.s) <= tol, atE = Math.abs(f.e - sx.e) <= tol;
+        if (atS && sx.first) b = sx.carryIn ? 'MID' : 'FAST_START';
+        else if (atS) b = 'BREAK';
+        else if (atE && sx.last) b = sx.carryOut ? 'MID' : (w.live && info[sx.shift] && +info[sx.shift].eos > +w.end && (+w.end - sx.e) < cfg.lunchMaxMin * 60e3) ? 'BREAK' : 'STRONG_FINISH';
+        else if (atE) b = 'BREAK';
+        else b = 'MID';
+      }
+      res.push({ title: f.title, cls: f.cls, s: f.s, e: f.e, min, bucket: b, shift: sx ? sx.shift : null, day: sx ? sStart[sx.shift] : f.s });
+    }
+    // Split at the standard SOS (time before it = early clock-in) and give the last N min before EOS as allowed
+    const split = [];
+    for (const r of res) {
+      const I = r.shift != null ? info[r.shift] : null;
+      if (!I || r.bucket === 'OTHER' || r.bucket === 'PRODUCTIVE' || r.bucket === 'LABOR') { split.push(r); continue; }
+      const ea = new Date(+I.eos - cfg.eosAllowMin * 60e3), W2 = [[+I.brkS, +I.brkE], [+I.lunS, +I.lunE]];
+      const cuts = [+I.sos, +ea, +I.eos, +I.brkS, +I.brkE, +I.lunS, +I.lunE].filter(c => c > +r.s && c < +r.e).sort((a, b) => a - b);
+      let a = +r.s;
+      for (const c of cuts.concat([+r.e])) {
+        const p = Object.assign({}, r, { s: new Date(a), e: new Date(c), min: (c - a) / 60e3 });
+        if (c <= +I.sos) p.bucket = 'PRE_SOS';
+        else if (r.bucket === 'STRONG_FINISH' && a >= +ea && c <= +I.eos) p.bucket = 'EOS_ALLOW';
+        else if (W2.some(([x, y]) => a >= x && c <= y)) p.bucket = 'BRK_ALLOW';                 // inside the scheduled break / lunch window
+        else if (p.bucket === 'MID' && W2.some(([x, y]) => Math.abs(c - x) <= tol || Math.abs(a - y) <= tol)) p.bucket = 'BREAK';   // walked off before / slow back after the window
+        split.push(p); a = c;
+      }
+    }
+    res.length = 0; split.forEach(x => res.push(x));
+    // Fast Start = max(SOS, clock-in) (or break return) -> first DIRECT segment in an accepted function (first action wins)
+    const fsOK = r => cfg.prefixes.concat(cfg.fsExtra || []).some(px => r.title.startsWith(px));
+    const isDir = r => (/\bdirect\b/.test(r.cls) && !/indirect/.test(r.cls)) || /\bedited\b/.test(r.cls);   // scanning or labor-tracked = working
+    const firstScan = (from, until) => res.find(r => r.s >= from - tol && r.s < until && isDir(r));
+    const shifts = [];
+    sess.filter(x => x.first && !x.carryIn).forEach(x => {
+      const firstF = res.find(r => r.s >= x.s - tol && r.s < x.e);
+      if (!firstF || !fsOK(firstF)) return;
+      const shiftEnd = Math.max(...sess.filter(y => y.shift === x.shift).map(y => +y.e));
+      const I = info[x.shift], fsStart = new Date(Math.max(+I.sos, +x.s));
+      const fd = firstScan(x.s, shiftEnd), live = !fd;
+      const ttfp = fd && fsOK(fd) ? Math.max(0, (fd.s - fsStart) / 60e3) : live ? Math.max(0, (Math.min(+w.end, shiftEnd) - fsStart) / 60e3) : null;
+      if (ttfp == null) return;
+      const dirs = res.filter(r => r.shift === x.shift && isDir(r)), lastScan = dirs.length ? dirs[dirs.length - 1].e : null;
+      const lastSess = sess.filter(y => y.shift === x.shift).pop(), outKnown = !lastSess.carryOut && !(w.live && +I.eos > +w.end && (+w.end - shiftEnd) < cfg.lunchMaxMin * 60e3);   // live: may just be at lunch
+      // Back from break / lunch: clock starts at the scheduled window end (or the punch back in, if later)
+      const mySess = sess.filter(y => y.shift === x.shift), onAt = tm => mySess.some(y => +y.s - tol <= tm && +y.e + tol >= tm);
+      const retFS = (wS, wE, punched) => {
+        if (+x.s > +wS || shiftEnd < +wE || +w.end <= +wE) return null;
+        let st = +wE, pIn = null, pOut = null;
+        if (punched) { const ri = mySess.findIndex((y, i) => i > 0 && +y.s >= +wS - 90 * 60e3 && +y.s <= +wE + 120 * 60e3);
+          if (ri > 0) { pIn = mySess[ri].s; pOut = mySess[ri - 1].e; st = Math.max(st, +pIn); } else if (!onAt(+wE)) return null; }
+        else if (!onAt(+wE)) return null;
+        const d2 = res.find(r => isDir(r) && fsOK(r) && +r.e > st && +r.s < shiftEnd);
+        const live = !d2 && w.live, ttfp = d2 ? Math.max(0, (d2.s - st) / 60e3) : live ? (+w.end - st) / 60e3 : null;
+        if (ttfp == null) return null;
+        return { start: new Date(st), ttfp, live, pIn, pOut, over: pIn && pOut ? Math.max(0, (pIn - pOut) / 60e3 - (cfg.sched.lunLen || 30)) : 0 };
+      };
+      const brk = retFS(I.brkS, I.brkE, false), lun = retFS(I.lunS, I.lunE, true);
+      shifts.push({ shift: x.shift, start: x.s, ttfp, live, brk, lun, brkS: I.brkS, lunS: I.lunS, type: I.type, sos: I.sos, eos: I.eos, fsStart, clockOut: outKnown ? new Date(shiftEnd) : null, lastScan,
+        earlyIn: Math.max(0, (I.sos - x.s) / 60e3), lateIn: Math.max(0, (x.s - I.sos) / 60e3),
+        earlyOut: outKnown ? Math.max(0, (I.eos - shiftEnd) / 60e3) : 0 });
+    });
+    return { segs: res, shifts };
+  }
+
+  // ---- Bottom 5: who each process manager engages. Assigned by the process the AA actually worked (labor share safe), not HR manager.
+  const procOf = title => Object.keys(PROCS).find(k => [PROCS[k].prefix].concat(PROCS[k].also || []).some(px => String(title).startsWith(px))) || null;
+  function pickBottom(assoc, cfg, w) {
+    const N = cfg.bottomList || 25, E = cfg.bottomN || 5, minPaid = w.live ? 60 : 120, out = {};
+    const spanH = (w.end - w.start) / 3600e3, store = spanH <= 26;
+    let hist = {}; try { hist = JSON.parse(_ls.getItem('sdcB5_' + w.wh) || '{}'); } catch (e) {}
+    const key = isoD(w.start) + '_' + (cfg.shift || 'all'), cutoff = +w.start - 14 * 864e5;
+    for (const p of cfg.procs) {
+      const cand = assoc.filter(a => !a.nonFC && a.byProc && a.byProc[p] && a.byProc[p].paid >= minPaid &&
+        Object.entries(a.byProc).every(([k, v]) => k === p || v.paid <= a.byProc[p].paid));
+      const tp = cand.reduce((s, a) => s + a.byProc[p].paid, 0), tq = cand.reduce((s, a) => s + a.byProc[p].prod, 0), avg = tp ? tq / tp : 0;
+      const list = cand.map(a => Object.assign({}, a, { pPaid: a.byProc[p].paid, pPct: a.byProc[p].prod / a.byProc[p].paid })).filter(a => a.pPct < avg)
+        .sort((a, b) => a.pPct - b.pPct).slice(0, N).map((a, i) => {
+          const L = [['Fast Start', a.fsx], ['Unknown Idle', a.mid], ['Break/Lunch In/Out', a.brk], ['Strong Finish', a.sf]].sort((x, y) => y[1] - x[1])[0];
+          const rep_ = Object.entries(hist).filter(([k, v]) => k !== key && +new Date(k.slice(0, 10) + 'T12:00') >= cutoff && (v[p] || []).includes(a.id)).length;
+          return { rank: i + 1, id: a.id, name: a.name, mgr: a.mgr, status: a.status, away: !!(w.live && a.status === 'Off clock'), pPaid: a.pPaid, pPct: a.pPct, loss: L[0], lossMin: L[1], ttfp: a.ttfpAvg, repeat: rep_ };
+        });
+      let k_ = 0; list.forEach(x => { x.engage = !x.away && k_ < E; if (x.engage) k_++; });     // the 5 worst still on the clock; #6+ moves up if one leaves
+      list.sort((a, b) => (a.away - b.away) || (a.pPct - b.pPct));                                  // on the clock first, clocked-out at the bottom (greyed)
+      out[p] = { avg, n: cand.length, list };
+    }
+    if (store) { hist[key] = Object.fromEntries(Object.entries(out).map(([p, v]) => [p, v.list.filter(x => x.engage).map(x => x.id)]));
+      Object.keys(hist).forEach(k => { if (+new Date(k.slice(0, 10) + 'T12:00') < cutoff) delete hist[k]; });
+      try { _ls.setItem('sdcB5_' + w.wh, JSON.stringify(hist)); } catch (e) {} }
+    return out;
+  }
+
+  // ---- Rate impact: rate = cases per productive hr \u00d7 productive %. REALIZE = share of the speed-holds gain seen in KRB2 Nov 2026 data
+  const REALIZE = { TOP: 0.94, CTI: 0.63, SORT: 0.8 };   // SORT assumed until measured; IC-QA has no volume \u2192 skipped
+  function rateImpact(R) {
+    const S = R.summary, out = [];
+    const pts = { fs: S.paid ? (S.fs.minutesLost || 0) / S.paid : 0, brk: S.paid ? ((S.brkFs.minutesLost || 0) + ((S.lunFs && S.lunFs.minutesLost) || 0)) / S.paid : 0 };
+    for (const p of Object.keys(REALIZE)) {
+      const a = R.assoc.filter(x => x.procs.length === 1 && x.procs[0] === p && x.cases > 0);
+      const paid = a.reduce((s, x) => s + x.paid, 0) / 60, prod = a.reduce((s, x) => s + x.prod, 0) / 60, cases = a.reduce((s, x) => s + x.cases, 0);
+      if (paid < 8 || !prod) continue;
+      const pp = prod / paid, cph = cases / paid, cpph = cases / prod, k = REALIZE[p];
+      const at = d => cph + k * cpph * d, hrs = d => paid * (1 - cph / at(d));
+      out.push({ p, n: a.length, paid, pp, cph, cpph, k, rows: [['+2.5 pts', 0.025], ['+5 pts', 0.05], ['+5% of current', pp * 0.05], ['Fast Start (SOS) at goal', pts.fs], ['+ break & lunch at goal', pts.fs + pts.brk]]
+        .map(([l, d]) => ({ l, d, pp: pp + d, rate: at(d), chg: at(d) / cph - 1, hrs: hrs(d) })) });
+    }
+    return { pts, list: out, fsHrs: (S.fs.minutesLost || 0) / 60 };
+  }
+
+  function summarize(rows) {
+    const t = { n: rows.length, paid: 0, prod: 0, fs: 0, allow: 0, fsx: 0, mid: 0, brk: 0, sf: 0, pre: 0, eosA: 0, bkA: 0, lab: 0, cases: 0 };
+    rows.forEach(r => { for (const k of ['paid', 'prod', 'fs', 'allow', 'fsx', 'mid', 'brk', 'sf', 'pre', 'eosA', 'bkA', 'lab', 'cases']) t[k] += r[k] || 0; });
+    t.nonprod = t.fsx + t.mid + t.brk + t.sf;
+    t.prodPct = t.paid ? t.prod / t.paid : 0; t.nonPct = t.paid ? t.nonprod / t.paid : 0;
+    t.cph = t.paid ? t.cases / (t.paid / 60) : 0; t.cpph = t.prod ? t.cases / (t.prod / 60) : 0;
+    return t;
+  }
+  // Fast Start metrics \u2013 identical to the network Fast Start Tracker (dalwalla v0.03):
+  // whole minutes punch\u2192first pick, 0\u201360 kept, NonFC removed, TP90 = linear-interpolated 90th pct,
+  // Over Goal = count > goal, Min Lost = \u03a3(min \u2212 goal) over goal.
+  function fsMetrics(times, goal) {
+    const n = times.length; if (!n) return { count: 0, avg: null, tp90: null, compliance: null, overGoal: 0, minutesLost: 0 };
+    const s = [...times].sort((a, b) => a - b), pos = (n - 1) * 0.9, lo = Math.floor(pos), hi = Math.ceil(pos);
+    return { count: n, avg: times.reduce((a, b) => a + b, 0) / n, tp90: s[lo] + (s[hi] - s[lo]) * (pos - lo), compliance: times.filter(x => x <= goal).length / n,
+      overGoal: times.filter(x => x > goal).length, minutesLost: times.filter(x => x > goal).reduce((a, x) => a + x - goal, 0) };
+  }
+  const pctl = (a, q) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); const i = Math.ceil(q * s.length) - 1; return s[Math.max(0, i)]; };
+
+  // FCLM report loads: retry a few times (FCLM throttles / hiccups under load); a real Midway expiry still surfaces as AUTH
+  async function stillIn() { await sleep(1500); try { const r = await fetch('/', { credentials: 'include', redirect: 'manual' }); return r.type !== 'opaqueredirect' && r.ok; } catch (e) { return false; } }
+  async function getRetry(u) { let last; for (let t = 0; t < 4; t++) { try { return await getText(u); } catch (e) { last = e; if (e.message === 'AUTH' && t >= 1 && !(await stillIn())) break; await sleep(2000 * (t + 1)); } } throw last; }
+  async function run(opts) {
+    const cfg = Object.assign({}, DEF, opts || {});
+    const st = SDCIdle.state = { started: Date.now(), done: 0, total: 0, phase: 'rollup', errors: [], result: null, abort: false };
+    const rollupUrl = cfg.rollupUrl || location.href;
+    const w = windowFromUrl(rollupUrl, cfg.tz);
+    cfg.prefixes = [].concat(...cfg.procs.map(k => [PROCS[k].prefix].concat(PROCS[k].also || [])));   // CTI includes Case Stow To Reserve (productive + first scan)
+    cfg.fsExtra = [];
+    const withProc = id => { const u = new URL(rollupUrl, location.origin); u.searchParams.set('processId', id); return u.pathname + u.search; };
+    const byId = {};
+    const rollErr = []; let filtered = false;
+    const parseD = h => { if (/filtered to (your )?direct reports|direct reports/i.test(h) && !/<table[^>]*id="function-[\s\S]*?<tbody>\s*<tr/i.test(h)) filtered = true; return new DOMParser().parseFromString(h, 'text/html'); };
+    for (const k of cfg.procs) {
+      let d;
+      try { d = parseD(await getRetry(withProc(PROCS[k].id))); }
+      catch (err) { rollErr.push(PROCS[k].label + ' (' + PROCS[k].id + ')'); continue; }   // process the site doesn't run / FCLM error \u2013 skip it, don't stop the run
+      parseRollup(d, PROCS[k].unit).forEach(e => {
+        const x = byId[e.id] || (byId[e.id] = Object.assign({}, e, { rollupPaid: 0, jobs: 0, cases: 0, procs: [] }));
+        x.rollupPaid += e.rollupPaid; x.jobs += e.jobs; x.cases += e.cases; x.procs.push(k);
+      });
+    }
+    for (const k of cfg.procs) for (const xid of (PROCS[k].alsoIds || [])) {   // add paid hrs of linked processes (e.g. Stow to Reserve) for the FCLM check
+      try { const d = parseD(await getRetry(withProc(xid)));
+        parseRollup(d, PROCS[k].unit).forEach(e => {
+          let x = byId[e.id];
+          if (!x && PROCS[k].addAll) x = byId[e.id] = Object.assign({}, e, { rollupPaid: 0, jobs: 0, cases: 0, procs: [] });
+          if (x && PROCS[k].addAll && !x.procs.includes(k)) x.procs.push(k);
+          if (x && x.procs.includes(k)) { x.rollupPaid += e.rollupPaid; x.cases += e.cases; } }); }
+      catch (err) { rollErr.push('linked process ' + xid); }
+    }
+    if (rollErr.length && rollErr.length >= cfg.procs.length && !Object.keys(byId).length) throw new Error('Midway session expired \u2013 refresh FCLM and run again.');
+    const noAcc = ' FCLM is only showing your direct reports at ' + w.wh + ' \u2013 you need associate-level FCLM access for this site (ask the site\'s FCLM admin / PE).';
+    const empty = cfg.procs.filter(k => !Object.values(byId).some(x => x.procs.includes(k)));
+    if (empty.length && empty.length < cfg.procs.length) st.errors.push('Not run at ' + w.wh + ' in this window (no associates in FCLM): ' + empty.map(k => PROCS[k].label).join(', ') + '. Skipped \u2013 the rest of the run is unaffected.');
+    if (rollErr.length) st.errors.push('Skipped ' + rollErr.join(', ') + ': FCLM could not return it for this site (process not run here, or FCLM error). The rest of the run is unaffected.');
+    const emps = Object.values(byId);
+    { const us = cfg.procs.map(k => PROCS[k].unit === 'EACH' ? 'u' : PROCS[k].unit === 'none' ? '' : 'c').filter(Boolean);
+      VOLN = us.length && us.every(x => x === 'u') ? 'Units' : us.every(x => x === 'c') ? 'Cases' : 'Volume (cases + units)'; }
+    let nonFC = new Set();
+    if (cfg.removeNonFC) {
+      try {
+        const nu = new URL(cfg.rollupUrl || location.href, location.origin); nu.searchParams.set('processId', '1003047');
+        const nd = new DOMParser().parseFromString(await getRetry(nu.pathname + nu.search), 'text/html');
+        parseRollup(nd).forEach(e => nonFC.add(e.id));
+      } catch (err) { st.errors.push('Could not load Non FC Controllable (1003047) \u2013 NonFC associates were not removed for this run.'); }
+    }
+    if (!emps.length) throw new Error(filtered ? 'No associates found.' + noAcc : 'No associates found for ' + cfg.procs.map(k => PROCS[k].label).join(' + ') + ' at ' + w.wh + ' in this window \u2013 the site doesn\'t run it (or nobody worked it yet this shift). Pick another department or date range.');
+    const ch = chunks(w), jobs = [];
+    emps.forEach(e => ch.forEach(([a, b]) => jobs.push({ e, a, b })));
+    st.phase = 'timeDetails'; st.total = jobs.length;
+    const raw = {};
+    let i = 0;
+    const worker = async () => {
+      while (i < jobs.length && !st.abort) {
+        const j = jobs[i++]; let segs = null;
+        segs = await fetchSegs(j);
+        if (segs) (raw[j.e.id] = raw[j.e.id] || []).push(...segs); else if (!st.abort) failed.push(j);
+        st.done++; cfg.onProgress && cfg.onProgress(st);
+      }
+    };
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const failed = [];
+    async function fetchSegs(j) {
+      for (let k = 0; k < 4 && !st.abort; k++) {
+        try { const html = await getText(tdUrl(j.e.id, w.wh, j.a, j.b)); const s = parseTD(html, j.a, j.a, j.b);
+              if (s && !st.tzAbbr) { const m = html.match(/\d{4}\/\d{2}\/\d{2} \d{2}:\d{2} ([A-Z]{3,4})\b/); if (m) st.tzAbbr = m[1]; }
+              if (s) return s;
+              if (/Employee Time Details/.test(html) && html.length > 100000) { j.blank = true; return null; } }   // page loaded but FCLM shows no time chart \u2013 not retriable
+        catch (err) { if (err.message === 'AUTH' && !(await stillIn())) { st.abort = true; st.errors.push('Midway session expired \u2013 refresh FCLM and run again.'); return null; } }   // a one-off network blip is retried, not fatal
+        await sleep(1500 * (k + 1));
+      }
+      return null;
+    }
+    await Promise.all(Array.from({ length: Math.min(cfg.conc, jobs.length) }, worker));
+    if (st.abort) throw new Error('Midway session expired \u2013 refresh FCLM and run again.');
+    for (const j of failed.splice(0)) {           // second pass, one at a time (skip pages FCLM renders blank)
+      let segs = null;                          // FCLM throttles under load and serves blank pages \u2013 retry slowly before giving up
+      for (let t = 0; t < 4 && !segs && !st.abort; t++) { if (t || j.blank) await sleep(2500 * (t + 1)); j.blank = false; segs = await fetchSegs(j); }
+      if (segs) (raw[j.e.id] = raw[j.e.id] || []).push(...segs); else st.errors.push(`${j.e.name} (${j.e.id}) ${fmtD(j.a)}: FCLM shows no Time Details for this associate (FCLM's own link is blank too) \u2013 excluded, ${r2(j.e.rollupPaid)} paid hrs`);
+    }
+    if (st.abort) throw new Error('Midway session expired \u2013 refresh FCLM and run again.');
+    st.phase = 'classify';
+    const assoc = [], segRows = [], shiftRows = [], byDay = {};
+    for (const e of emps) {
+      const { segs, shifts } = classify(raw[e.id] || [], w, cfg);
+      if (w.live && segs.length) {           // live: a trailing gap under FCLM's ~10-min idle threshold is still 'picking'
+        const L = segs[segs.length - 1];
+        if (L.bucket === 'MID' && L.e >= w.end - 3 * 60e3 && L.min < cfg.gapMin) { L.bucket = 'PRODUCTIVE'; L.pending = true; }
+      }
+      const r = { id: e.id, name: e.name, type: e.type, mgr: e.mgr, procs: e.procs, rollupPaid: e.rollupPaid, jobs: e.jobs, cases: e.cases, paid: 0, prod: 0, fs: 0, mid: 0, brk: 0, sf: 0, pre: 0, eosA: 0, bkA: 0, lab: 0, blueN: 0, blueMax: 0 };
+      r.byProc = {}; r.nonFC = nonFC.has(e.id);
+      segs.forEach(s => {
+        if (s.bucket === 'OTHER') return;
+        r.paid += s.min;
+        { const pk = procOf(s.title); if (pk && s.bucket !== 'LABOR') { const B = r.byProc[pk] || (r.byProc[pk] = { paid: 0, prod: 0 }); B.paid += s.min; if (s.bucket === 'PRODUCTIVE') B.prod += s.min; } }
+        if (s.bucket === 'PRODUCTIVE') r.prod += s.min;
+        else if (s.bucket === 'PRE_SOS') r.pre += s.min;
+        else if (s.bucket === 'EOS_ALLOW') r.eosA += s.min;
+        else if (s.bucket === 'BRK_ALLOW') r.bkA += s.min;
+        else if (s.bucket === 'LABOR') r.lab += s.min;
+        else { r.blueN++; r.blueMax = Math.max(r.blueMax, s.min); if (s.bucket === 'FAST_START') r.fs += s.min; else if (s.bucket === 'MID') r.mid += s.min; else if (s.bucket === 'BREAK') r.brk += s.min; else r.sf += s.min; }
+        const dk = isoD(s.day), D = byDay[dk] || (byDay[dk] = { day: dk, paid: 0, prod: 0, fs: 0, allow: 0, fsx: 0, mid: 0, brk: 0, sf: 0, pre: 0, eosA: 0, bkA: 0, lab: 0, cases: 0, n: 0 });
+        D.paid += s.min; if (s.bucket === 'PRODUCTIVE') D.prod += s.min; else if (s.bucket === 'PRE_SOS') D.pre += s.min; else if (s.bucket === 'EOS_ALLOW') D.eosA += s.min; else if (s.bucket === 'BRK_ALLOW') D.bkA += s.min; else if (s.bucket === 'LABOR') D.lab += s.min; else if (s.bucket === 'MID') D.mid += s.min; else if (s.bucket === 'BREAK') D.brk += s.min; else if (s.bucket === 'STRONG_FINISH') D.sf += s.min;
+        segRows.push({ id: e.id, name: e.name, mgr: e.mgr, start: s.s, end: s.pending ? s.s : s.e, min: s.min, bucket: s.bucket, cls: s.cls, title: s.title });
+      });
+      r.allow = 0; r.ttfp = [];
+      shifts.forEach(sh => {
+        let al = cfg.allowanceMin;
+        if (cfg.startupEnd) {                                 // AM-entered start-up end time (HH:MM) for this shift
+          const [hh, mm] = cfg.startupEnd.split(':').map(Number), su = new Date(sh.sos); su.setHours(hh, mm, 0, 0);
+          if (su < sh.sos - 12 * 3600e3) su.setDate(su.getDate() + 1);
+          const d = (su - sh.sos) / 60e3; if (d >= -30 && d <= 120) al = Math.max(0, d);
+        }
+        sh.allow = al;
+        const a = Math.max(0, Math.min(sh.ttfp, (+sh.sos + al * 60e3 - sh.fsStart) / 60e3)); r.allow += a; r.ttfp.push(sh.ttfp);
+        const D = byDay[isoD(sh.start)] || (byDay[isoD(sh.start)] = { day: isoD(sh.start), paid: 0, prod: 0, fs: 0, allow: 0, fsx: 0, mid: 0, brk: 0, sf: 0, pre: 0, eosA: 0, bkA: 0, lab: 0, cases: 0, n: 0 });
+        D.fs += sh.ttfp; D.allow += a; D.fsx += sh.ttfp - a; D.n++;
+        const fsMin = Math.round(sh.ttfp), nf = nonFC.has(e.id), bm = sh.brk ? Math.round(sh.brk.ttfp) : null, lm = sh.lun ? Math.round(sh.lun.ttfp) : null;
+        shiftRows.push({ id: e.id, name: e.name, mgr: e.mgr, procs: e.procs.join('+'), start: sh.start, ttfp: sh.ttfp, fsMin, allow: sh.allow, nonFC: nf,
+          type: sh.type, sos: sh.sos, eos: sh.eos, lastScan: sh.lastScan, clockOut: sh.clockOut, earlyIn: sh.earlyIn, lateIn: sh.lateIn, earlyOut: sh.earlyOut,
+          inFS: !nf && fsMin >= 0 && fsMin <= cfg.fsCap, waiting: !!sh.live,
+          brkStart: sh.brk ? sh.brk.start : null, brkMin: bm, inBrk: !nf && bm != null && bm <= cfg.fsCap, brkWaiting: !!(sh.brk && sh.brk.live),
+          lunStart: sh.lun ? sh.lun.start : null, lunMin: lm, inLun: !nf && lm != null && lm <= cfg.fsCap, lunWaiting: !!(sh.lun && sh.lun.live),
+          lunOut: sh.lun ? sh.lun.pOut : null, lunIn: sh.lun ? sh.lun.pIn : null, lunOver: sh.lun ? sh.lun.over : 0, brkS: sh.brkS, lunS: sh.lunS });
+      });
+      const fsOutsideShifts = r.fs - r.ttfp.reduce((a, b) => a + b, 0); if (fsOutsideShifts > 0.01) r.mid += fsOutsideShifts, r.fs -= fsOutsideShifts;
+      r.fsx = r.fs - r.allow; r.nonprod = r.fsx + r.mid + r.brk + r.sf;
+      r.prodPct = r.paid ? r.prod / r.paid : 0; r.nonPct = r.paid ? r.nonprod / r.paid : 0;
+      r.cph = r.paid ? r.cases / (r.paid / 60) : 0; r.cpph = r.prod ? r.cases / (r.prod / 60) : 0;
+      r.status = ''; r.idleNow = null;
+      if (w.live) {
+        const last = segs[segs.length - 1];
+        if (last && last.e >= w.end - 3 * 60e3) {
+          if (last.bucket === 'OTHER') r.status = 'In ' + String(last.title || 'another function').replace(/\u2666/g, ' \u2013 ').replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+          else if (last.bucket === 'PRODUCTIVE') { r.status = last.pending ? `Picking (last scan ${Math.round(last.min)}m ago)` : 'Picking'; r.idleNow = 0; }
+          else if (last.bucket === 'PRE_SOS') { r.status = 'Clocked in early (before SOS)'; r.idleNow = null; }
+          else if (last.bucket === 'EOS_ALLOW') { r.status = 'Wrapping up (last 5 min)'; r.idleNow = null; }
+          else if (last.bucket === 'BRK_ALLOW') { r.status = 'On scheduled break / lunch'; r.idleNow = null; }
+          else { r.status = last.bucket === 'FAST_START' ? 'IDLE \u2013 no first scan yet' : last.bucket === 'BREAK' ? 'IDLE \u2013 back from break' : 'IDLE'; r.idleNow = last.min; }
+        } else r.status = 'Off clock';
+      }
+      r.check = cfg.shift && cfg.shift !== 'all' ? 'n/a (shift filter)' : Math.abs(r.paid / 60 - r.rollupPaid) <= 0.05 ? 'OK' : 'Differs ' + r2(r.paid / 60 - r.rollupPaid) + ' h';
+      r.ttfpAvg = r.ttfp.length ? r.ttfp.reduce((a, b) => a + b, 0) / r.ttfp.length : null; r.shifts = r.ttfp.length;
+      assoc.push(r);
+    }
+    if (cfg.shift && cfg.shift !== 'all') { for (let k = assoc.length - 1; k >= 0; k--) if (!assoc[k].paid) assoc.splice(k, 1); }
+    const mgrs = {}; assoc.forEach(r => (mgrs[r.mgr] = mgrs[r.mgr] || []).push(r));
+    const byMgr = Object.entries(mgrs).map(([m, rs]) => Object.assign({ mgr: m }, summarize(rs)));
+    const site = summarize(assoc), tt = shiftRows.filter(x => x.inFS).map(x => x.fsMin);
+    const bt = shiftRows.filter(x => x.inBrk).map(x => x.brkMin);
+    site.fs = fsMetrics(tt, cfg.fsGoal); site.brkFs = fsMetrics(bt, cfg.brkGoal);
+    site.lunFs = fsMetrics(shiftRows.filter(x => x.inLun).map(x => x.lunMin), cfg.brkGoal);
+    byMgr.forEach(m => { m.fsm = fsMetrics(shiftRows.filter(x => x.inFS && x.mgr === m.mgr).map(x => x.fsMin), cfg.fsGoal);
+      m.brm = fsMetrics(shiftRows.filter(x => x.inBrk && x.mgr === m.mgr).map(x => x.brkMin), cfg.brkGoal);
+      m.lum = fsMetrics(shiftRows.filter(x => x.inLun && x.mgr === m.mgr).map(x => x.lunMin), cfg.brkGoal); });
+    site.shifts = tt.length; site.ttfpTP50 = pctl(tt, 0.5); site.ttfpTP90 = pctl(tt, 0.9);
+    site.within10 = tt.length ? tt.filter(x => x <= cfg.allowanceMin).length / tt.length : null; site.within20 = tt.length ? tt.filter(x => x <= cfg.fsGoal).length / tt.length : null;
+    site.ttfpTP90 = site.fs.tp90; site.fsExcluded = shiftRows.length - tt.length;
+    site.rollupPaidHrs = assoc.reduce((a, r) => a + r.rollupPaid, 0);
+    const days = Object.values(byDay).sort((a, b) => a.day < b.day ? -1 : 1).map(D => { D.nonprod = D.fsx + D.mid + D.brk + D.sf; D.prodPct = D.paid ? D.prod / D.paid : 0; D.nonPct = D.paid ? D.nonprod / D.paid : 0; return D; });
+    const wk = {};
+    days.forEach(D => { const d = parseYMD(D.day); d.setDate(d.getDate() - d.getDay()); const k = isoD(d);
+      const W = wk[k] || (wk[k] = { week: k, paid: 0, prod: 0, fs: 0, allow: 0, fsx: 0, mid: 0, brk: 0, sf: 0, pre: 0, eosA: 0, bkA: 0, lab: 0, n: 0 });
+      for (const f of ['paid', 'prod', 'fs', 'allow', 'fsx', 'mid', 'brk', 'sf', 'pre', 'eosA', 'bkA', 'lab', 'n']) W[f] += D[f] || 0; });
+    const weeks = Object.values(wk).sort((a, b) => a.week < b.week ? -1 : 1).map(W => { W.nonprod = W.fsx + W.mid + W.brk + W.sf; W.prodPct = W.paid ? W.prod / W.paid : 0; W.nonPct = W.paid ? W.nonprod / W.paid : 0; return W; });
+    const bottom5 = pickBottom(assoc, cfg, w);
+    const result = { version: VERSION, bottom5, site: w.wh, span: w.span, start: w.start, end: w.end, live: w.live, tzDetected: st.tzAbbr || '', cfg: { tz: cfg.tz, sched: cfg.sched, eosAllowMin: cfg.eosAllowMin, vtoMin: cfg.vtoMin, lunchMaxMin: cfg.lunchMaxMin, allowanceMin: cfg.allowanceMin, startupEnd: cfg.startupEnd, fsGoal: cfg.fsGoal, brkGoal: cfg.brkGoal, fsCap: cfg.fsCap, removeNonFC: cfg.removeNonFC, procs: cfg.procs, shift: cfg.shift }, summary: site, byMgr, byDay: days, byWeek: weeks, assoc, shifts: shiftRows, segs: segRows, errors: st.errors };
+    if (w.live) { const pe = segRows.filter(s => s.bucket === 'PRODUCTIVE').map(s => +s.end).sort((x, y) => y - x); result.newestPick = pe.length ? new Date(pe[0]) : null; }
+    st.result = result; st.phase = 'done';
+    return result;
+  }
+
+  /* ---------------- export ---------------- */
+  function xmlWorkbook(sheets) {
+    const cell = v => (typeof v === 'number' && isFinite(v)) ? `<Cell><Data ss:Type="Number">${v}</Data></Cell>` : `<Cell><Data ss:Type="String">${esc(v == null ? '' : v)}</Data></Cell>`;
+    const ws = sheets.map(s => `<Worksheet ss:Name="${esc(s.name)}"><Table><Row>${s.header.map(h => `<Cell ss:StyleID="h"><Data ss:Type="String">${esc(h)}</Data></Cell>`).join('')}</Row>` +
+      s.rows.map(r => `<Row>${r.map(cell).join('')}</Row>`).join('') + `</Table></Worksheet>`).join('');
+    return `<?xml version="1.0"?><?mso-application progid="Excel.Sheet"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">` +
+      `<Styles><Style ss:ID="h"><Font ss:Bold="1"/><Interior ss:Color="#D9D9D9" ss:Pattern="Solid"/></Style></Styles>${ws}</Workbook>`;
+  }
+  const nz = x => x == null ? '' : r1(x), pc = x => x == null ? '' : r2(x * 100);
+  const H = m => r2(m / 60), ts = d => d ? `${isoD(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}` : '';
+  function sheetsFor(R) {
+    const S = R.summary, M = ['Paid Hours', 'Productive Hours', 'Allowed Hours (start-up, scheduled break/lunch, last 5 min, labor tracked)', 'Early Clock-in Hours (before SOS)', 'Non-Productive Hours', 'Productive %', 'Non-Productive %', 'Fast Start Idle Hours', 'Unknown Idle Hours', 'Break & Lunch In/Out Hours', 'Strong Finish Hours'];
+    const mv = x => [H(x.paid), H(x.prod), H((x.allow || 0) + (x.eosA || 0) + (x.bkA || 0) + (x.lab || 0)), H(x.pre || 0), H(x.nonprod), r2(x.prodPct * 100), r2(x.nonPct * 100), H(x.fsx), H(x.mid), H(x.brk), H(x.sf)];
+    return [
+      { name: 'Site Summary', header: ['Site', 'Window Start', 'Window End', 'Associates'].concat(M, [VOLN, (VOLN + ' / Paid Hour'), (VOLN + ' / Productive Hour'), 'Shifts w/ Fast Start', 'Time to First Pick TP50 (min)', 'Time to First Pick TP90 (min)', '% First Pick <= Allowance', '% First Pick <= Goal', 'Start-up Allowance (min)', 'FCLM Rollup Paid Hours (check)', 'SOS Goal (min)', 'SOS AAs', 'SOS Compliance %', 'SOS TP90', 'SOS Avg', 'SOS Over Goal', 'SOS Min Lost', 'Break Goal (min)', 'Break AAs', 'Break Compliance %', 'Break TP90', 'Break Avg', 'Break Min Lost', 'Lunch AAs', 'Lunch Compliance %', 'Lunch TP90', 'Lunch Min Lost', 'Processes']),
+        rows: [[R.site, ts(R.start), ts(R.end), S.n].concat(mv(S), [S.cases, r2(S.cph), r2(S.cpph), S.shifts, r1(S.ttfpTP50 || 0), r1(S.ttfpTP90 || 0), r2((S.within10 || 0) * 100), r2((S.within20 || 0) * 100), R.cfg.allowanceMin, r2(S.rollupPaidHrs), R.cfg.fsGoal, S.fs.count, pc(S.fs.compliance), nz(S.fs.tp90), nz(S.fs.avg), S.fs.overGoal, r1(S.fs.minutesLost), R.cfg.brkGoal, S.brkFs.count, pc(S.brkFs.compliance), nz(S.brkFs.tp90), nz(S.brkFs.avg), r1(S.brkFs.minutesLost), S.lunFs ? S.lunFs.count : '', S.lunFs ? pc(S.lunFs.compliance) : '', S.lunFs ? nz(S.lunFs.tp90) : '', S.lunFs ? r1(S.lunFs.minutesLost) : '', R.cfg.procs.join(' + ')])] },
+      { name: 'Shifts & Fast Start', header: ['Associate', 'ID', 'Manager', 'Process', 'Shift', 'SOS', 'Clock-in', 'Early Clock-in (min)', 'Late Clock-in (min)', 'Min to First Scan', `Met ${R.cfg.fsGoal} min`, 'Start-up Allowance (min)', 'Last Scan', 'Clock-out', 'EOS', `Left > ${R.cfg.eosAllowMin} min Early (min)`, 'Break Ends', 'Min to First Scan (Break)', `Met ${R.cfg.brkGoal} min`, 'Lunch Out', 'Lunch In', 'Lunch Over 30 (min)', 'Lunch Timed From', 'Min to First Scan (Lunch)', `Met ${R.cfg.brkGoal} min (Lunch)`, 'Note'],
+        rows: R.shifts.slice().sort((a, b) => b.fsMin - a.fsMin).map(x => [x.name, x.id, x.mgr, x.procs, x.type === 'night' ? 'Night' : 'Day', ts(new Date(x.sos)), ts(new Date(x.start)), x.earlyIn ? Math.round(x.earlyIn) : '', x.lateIn >= 1 ? Math.round(x.lateIn) : '',
+          x.fsMin, x.inFS ? (x.fsMin <= R.cfg.fsGoal ? 'Yes' : 'No') : '', r1(x.allow || 0), x.lastScan ? ts(new Date(x.lastScan)) : '', x.clockOut ? ts(new Date(x.clockOut)) : 'still on clock', ts(new Date(x.eos)),
+          x.earlyOut > R.cfg.eosAllowMin ? Math.round(x.earlyOut) : '',
+          x.brkStart ? ts(new Date(x.brkStart)) : '', x.brkMin == null ? '' : x.brkMin, x.inBrk ? (x.brkMin <= R.cfg.brkGoal ? 'Yes' : 'No') : '',
+          x.lunOut ? ts(new Date(x.lunOut)) : '', x.lunIn ? ts(new Date(x.lunIn)) : '', x.lunOver >= 1 ? Math.round(x.lunOver) : '',
+          x.lunStart ? ts(new Date(x.lunStart)) : '', x.lunMin == null ? '' : x.lunMin, x.inLun ? (x.lunMin <= R.cfg.brkGoal ? 'Yes' : 'No') : '',
+          x.nonFC ? 'NonFC \u2013 excluded' : x.fsMin > R.cfg.fsCap ? `> ${R.cfg.fsCap} min \u2013 excluded` : x.waiting ? 'No first scan yet (live)' : x.brkWaiting ? 'No scan since break yet (live)' : x.lunWaiting ? 'No scan since lunch yet (live)' : '']) },
+      { name: 'Bottom 25', header: ['Process', 'Engage Now', 'Engaged By (manager)', 'Rank', 'Associate', 'ID', 'HR Manager', 'Hours in Process', 'Productive % (process)', 'Process Avg %', 'Biggest Loss', 'Biggest Loss (min)', 'Avg Min to First Scan', 'Times on List (14 days)', 'Engaged? (Y/N)', 'Engaged At (HH:MM)', 'Notes'],
+        rows: [].concat(...Object.entries(R.bottom5 || {}).map(([p, B]) => B.list.map(x => [p, x.engage ? 'YES' : x.away ? 'clocked out' : '', (PROCS[p] ? PROCS[p].mgr : p), x.rank, x.name, x.id, x.mgr, r2(x.pPaid / 60), r2(x.pPct * 100), r2(B.avg * 100), x.loss, Math.round(x.lossMin), x.ttfp == null ? '' : Math.round(x.ttfp), x.repeat, '', '', '']))) },
+      { name: 'Rate Impact', header: ['Process', 'Associates', 'Paid Hours', 'Productive %', (VOLN + ' / Paid Hr (rate)'), (VOLN + ' / Productive Hr'), 'Realization', 'Scenario', 'Added Productive (pts)', 'New Productive %', 'New Rate', 'Rate Change %', 'Paid Hours Saved (same cases)'],
+        rows: (() => { const RI = rateImpact(R), o = []; RI.list.forEach(x => x.rows.forEach(r => o.push([x.p, x.n, r2(x.paid), r2(x.pp * 100), r2(x.cph), r2(x.cpph), r2(x.k), r.l, r2(r.d * 100), r2(r.pp * 100), r2(r.rate), r2(r.chg * 100), r1(r.hrs)]))); return o; })() },
+      { name: 'By Week (Sun-Sat)', header: ['Week Starting', 'Shifts w/ Fast Start'].concat(M), rows: (R.byWeek || []).map(d => [d.week, d.n].concat(mv(d))) },
+      { name: 'By Day', header: ['Day', 'Shifts w/ Fast Start'].concat(M), rows: R.byDay.map(d => [d.day, d.n].concat(mv(d))) },
+      { name: 'By Manager', header: ['Manager', 'Associates'].concat(M, [VOLN, (VOLN + ' / Paid Hour'), (VOLN + ' / Productive Hour'), 'SOS Compliance %', 'SOS TP90', 'SOS AAs', 'SOS Min Lost', 'Break Compliance %', 'Break TP90', 'Break AAs']), rows: R.byMgr.sort((a, b) => b.prodPct - a.prodPct).map(m => [m.mgr, m.n].concat(mv(m), [m.cases, r2(m.cph), r2(m.cpph), pc(m.fsm.compliance), nz(m.fsm.tp90), m.fsm.count, r1(m.fsm.minutesLost), pc(m.brm.compliance), nz(m.brm.tp90), m.brm.count])) },
+      { name: 'By Associate', header: ['Name', 'ID', 'Type', 'Manager'].concat(M, ['Shifts', 'Avg Time to First Pick (min)', 'Blue Segments', 'Longest Blue (min)', 'Jobs', VOLN, (VOLN + ' / Paid Hour'), (VOLN + ' / Productive Hour'), 'FCLM Rollup Paid Hours', 'FCLM Check', 'Status Now', 'Idle Now (min)']),
+        rows: R.assoc.sort((a, b) => b.prodPct - a.prodPct).map(a => [a.name, a.id, a.type, a.mgr].concat(mv(a), [a.shifts, a.ttfpAvg == null ? '' : r1(a.ttfpAvg), a.blueN, r1(a.blueMax), a.jobs, a.cases, r2(a.cph), r2(a.cpph), r2(a.rollupPaid), a.check, a.status || '', a.idleNow == null ? '' : r1(a.idleNow)])) },
+      { name: 'Run Log', header: ['Item', 'Value'], rows: [['Tool version', R.version], ['Site', R.site], ['Window', ts(R.start) + ' to ' + ts(R.end)], ['Start-up allowance (min)', R.cfg.allowanceMin], ['Associates', R.summary.n], ['Pages that failed (excluded)', R.errors.length]].concat(R.errors.map(e => ['Error', e])) },
+      { name: 'Segments', header: ['Name', 'ID', 'Manager', 'Start', 'End', 'Minutes', 'Bucket', 'FCLM Class', 'Function'], rows: R.segs.map(s => [s.name, s.id, s.mgr, ts(s.start), ts(s.end), r2(s.min), s.bucket, s.cls, s.title]) }
+    ];
+  }
+
+  /* ---------------- formatted report download (.xlsx \u2013 same layout, formulas and heat colors as the monthly report) ---------------- */
+  const FAQ_TXT = [["Install (one time, 2 min)", [["Tampermonkey (recommended)", "Add the Tampermonkey extension from the Chrome / Edge web store. Open its Dashboard \u2192 Utilities \u2192 Import from file \u2192 SDC_ProductiveTime.user.js \u2192 Install."], ["No Tampermonkey", "Make a bookmark named 'SDC Productive Time' and paste the text from SDC_ProductiveTime_bookmarklet.txt as its URL. Click it on any FCLM page."]]], ["Run it", [["1. Open FCLM", "Any fclm-portal.amazon.com page. Click the dark 'SDC Productive Time' button, bottom-right."], ["2. Pick a range", "Warehouse ID, Process (TOP, CTI, Sort, IC-QA, TOP + CTI or All departments), Range and Shift. Shift on Auto follows the current/previous shift. Leave SOS Goal 13, Break Goal 18, Remove NonFC on. Run Query."], ["Start-up (AM)", "The AM who ran start-up enters the time it ended (e.g. 07:12). That shift gets exactly that much start-up allowance. Blank = 10 min default."], ["3. Read it", "KPI tiles, managers best \u2192 worst, Fast Start by manager, then associates with the most idle first. 'Current shift' also lists who is idle now."], ["4. Download", "Download Excel gives every associate, day and segment. A day takes ~15 s, a week ~2\u20134 min. Keep the tab open."]]], ["What the buckets mean (selected process time only)", [["Productive", "Purple bar in FCLM Time Details: the associate is picking."], ["Labor Tracked", "Pink bar in FCLM Time Details: time a manager labor-tracked the associate to a function. Counted in paid hours and shown inside Allowed \u2013 never idle, on every path."], ["Allowed", "Start-up after SOS (default 10 min, or the AM-entered end time) plus the last 5 min before EOS. Not counted against the associate."], ["Fast Start Idle", "Time from the end of start-up until the first scan. Counted as non-productive."], ["Time zone", "Each site runs in its own time zone (set under SITE TIME ZONE). If FCLM shows a different zone, the tool warns you to fix it."], ["Fast Start standard", "First scan within 13 min of SOS and within 18 min of returning from first break, every shift (SDC Fast Start rollout deck). Compliance % = share of associates who met it."], ["Fast Start TP90", "90% of associates made their first scan within this many minutes. Scored like the network Fast Start Tracker (0\u201360 min, NonFC removed)."], ["Unknown Idle", "Blue bar between picks mid-shift (FCLM marks a gap of ~10+ min as blue). The biggest lever."], ["Break In/Out", "Lunch only (the unpaid punch): idle from the last scan to clocking out for lunch, plus from clocking back in to the first scan."], ["Break & Lunch In/Out", "Idle right before the scheduled paid break or lunch starts, or after it ends until the first scan. The 30-min window itself is Allowed. KRB2: break 14:00\u201314:30 / lunch 10:30\u201311:00 (day), break 02:00\u201302:30 / lunch 22:30\u201323:00 (night)."], ["Strong Finish", "Idle from the last scan until 5 min before EOS (or clock-out, if earlier). The last 5 min before EOS are allowed."], ["Non-Productive", "Fast Start Idle + Unknown Idle + Break & Lunch In/Out + Strong Finish."]]], ["Drive productive time up", [["Fast Start", "First scan by minute 13 after SOS and minute 18 after first break. Stage PITs, cages and pax labels before SOS; walk from start-up straight to the first scan."], ["Unknown Idle", "Sort associates by Longest Blue. Long single gaps = out of work, cage change-over or away; many short gaps = travel or no work released. Coach in the moment."], ["Break In/Out", "Pick until the break starts and make the first pick right after returning. Same coaching as Fast Start."], ["Strong Finish", "Plan last-hour work so pickers keep picking until the last few minutes before clock-out."], ["Rhythm", "Run 'Current shift' 2 hours after start-up and after lunch to coach live. Run 'Last week' every Monday for the cost call: Productive %, % first pick \u2264 10 min, bottom 3 managers."]]], ["FAQ", [["No associates found", "Your FCLM login can't see associate detail for that site. Request FCLM access, or have someone with access run it."], ["Midway expired", "The tool stops and says so. Refresh FCLM (tap your security key) and run again."], ["\"Idle now\" looks high", "Check the 'Newest pick credited' line. If it is more than 15 min old, FCLM is behind; re-run in a few minutes before coaching."], ["FCLM Check \u2260 OK", "FCLM returned a blank Time Details page for that associate (the FCLM link is blank too). Those hours are left out and listed on Run Log."], ["Day vs night", "Standard shift times, not clock-in: Day 07:00\u201317:30, Night 19:00\u201305:30, in the site's own time zone. Set once per site under SITE SCHEDULE."], ["Early / late clock-in", "Clock-in before SOS is listed and its time shown as Early Clock-in, not idle. Fast Start counts from SOS, or from the clock-in if after SOS."], ["Leaving early", "Associates may stop 5 min before EOS. Idle before that is Strong Finish; clocking out more than 5 min early is listed (includes VTO)."], ["Change start-up?", "Yes. The AM who ran start-up enters when it ended. Use the default 10 min when nobody enters a time."], ["Same as the network Fast Start Tracker?", "Yes. SOS (or late clock-in) to first scan (first pick, or first case stow for CTI incl. Stow to Reserve), 0\u201360 min kept, NonFC removed, same TP90 / Min Lost math. This adds break-return Fast Start, productive time, Unknown Idle and Strong Finish."], ["Back from break / lunch", "First scan within 18 min of the scheduled end of break, and of lunch (from the lunch punch-in if it was after 11:00 / 23:00). Lunches over 30 min are listed on the Clock-in & Clock-out tab."], ["Rate Impact tab", "Rate = cases per productive hour \u00d7 productive %. The tab shows TOP/CTI rate at +1 to +5 points of productive time (and +2.5% / +5% of current), hours saved at the same volume, and how many points each Fast Start / break / Strong Finish / Unknown Idle goal is worth. The yellow Custom cell can be edited \u2013 type any number of points and the rate recalculates."], ["Does start-up change Fast Start?", "No. Fast Start is measured from SOS (or from clock-in if the associate clocked in after SOS). Start-up only sets how much of that wait is excused from the idle hours."], ["Clocked in early?", "Time before SOS is noted on the 'Clock-in & Clock-out' tab and counted as Allowed, not idle."], ["Questions", "Dustyn Moyer (dusmoyer)."]]]];
+  const colL = n => { let s = ''; n++; while (n) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };   // 0-based -> A
+  const XS = (() => {
+    const hdr = bg => ({ font: { b: 1, color: 'FFFFFF' }, fill: bg, border: 1, align: { h: 'center', v: 'center', wrap: 1 } });
+    const S = { t: { font: { b: 1, sz: 14 } }, sub: { font: { i: 1, color: '595959' } }, sec: { font: { b: 1, sz: 12, color: '1F4E79' } },
+      note: { font: { i: 1, color: '595959' }, align: { v: 'top', wrap: 1 } },
+      h: hdr('232F3E'), hP: hdr('5B2C83'), hB: hdr('1F8FBF'), hA: hdr('7F7F7F'), hG: hdr('C00000'), hL: { font: { b: 1 }, fill: 'D9E1F2', border: 1 },
+      sh: { font: { b: 1, color: 'FFFFFF' }, fill: '232F3E', border: 1, align: { v: 'center' } },
+      fk: { font: { b: 1 }, fill: 'F2F2F2', border: 1, align: { v: 'top', wrap: 1 } }, fv: { border: 1, align: { v: 'top', wrap: 1 } } };
+    const NF = { x: null, n0: '#,##0', n1: '#,##0.0', d0: '0', d1: '0.0', n2: '0.00', p1: '0.0%', g1: '+0.0%;-0.0%' };
+    for (const [k, f] of Object.entries(NF)) {
+      S[k] = { border: 1, nf: f };
+      S['T' + k] = { border: 1, nf: f, font: { b: 1 }, fill: 'BFBFBF' };
+      S['G' + k] = { border: 1, nf: f, font: { b: 1, color: '375623' }, fill: 'E2EFDA' };
+      S['R' + k] = { border: 1, nf: f, font: { b: 1, color: 'C00000' } };
+      S['Y' + k] = { border: 1, nf: f, font: { b: 1 }, fill: 'FFF2CC' };
+    }
+    return { S, NF };
+  })();
+  function layoutSheet(sh) {
+    const WRAP = /^(h|hP|hB|hA|hG|fk|fv|note)$/, nf = s => XS.NF[String(s || '').replace(/^[TGRY]/, '')];
+    const txt = x => { const v = x.v; if (v == null || v === '') return ''; if (typeof v !== 'number') return String(v); const f = nf(x.s);
+      return f === '0.0%' || f === '+0.0%;-0.0%' ? (v * 100).toFixed(1) + '%' : f === '0.00' ? v.toFixed(2) : f && f.includes('0.0') ? v.toLocaleString('en-US', { maximumFractionDigits: 1, minimumFractionDigits: 1 }) : v.toLocaleString('en-US', { maximumFractionDigits: f ? 0 : 2 }); };
+    const lines = (t, w) => String(t).split('\n').reduce((n, para) => { let cur = 0, k = 1; para.split(' ').forEach(wd => { const l = wd.length + (cur ? 1 : 0); if (cur && cur + l > w) { k++; cur = wd.length; } else cur += l; }); return n + k; }, 0);
+    const nc = Math.max(...sh.rows.map(r => (r.c || []).reduce((s, x) => s + 1 + (x && x.m || 0), 0)), 1), need = Array(nc).fill(0), hneed = Array(nc).fill(0);
+    sh.rows.forEach(r => { let ci = 0; (r.c || []).forEach(x => { if (x && !x.m && !x.nofit && x.v != null && x.v !== '') { const t = txt(x), bold = /^(T|G|R|Y)|^h/.test(x.s || '') ? 1.1 : 1;
+      if (WRAP.test(x.s || '')) { const lw = Math.max(...t.split(/\s+/).map(z => z.length)); hneed[ci] = Math.max(hneed[ci], lw * bold + 1.5, Math.min(t.length * bold / 3 + 1.5, 18)); }
+      else need[ci] = Math.max(need[ci], t.length * bold + 2 + (x.f ? 1 : 0)); } ci += 1 + (x && x.m || 0); }); });
+    const widths = need.map((n, i) => sh.widths && sh.widths[i] ? sh.widths[i] : Math.min(Math.max(n, hneed[i], 7), sh.maxW || 48));
+    const heights = sh.rows.map(r => { let ci = 0, h = r.h || 0;
+      (r.c || []).forEach(x => { const span = x && x.m || 0, w = widths.slice(ci, ci + span + 1).reduce((a, b) => a + b, 0);
+        if (x && (WRAP.test(x.s || '')) && x.v) h = Math.max(h, lines(txt(x), Math.max(1, w * 0.95 / (x.s === 'note' || x.s === 'fv' ? 1 : 1.1))) * 15 + 4);
+        ci += 1 + span; }); return h; });
+    return { widths, heights };
+  }
+  const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  const crc32 = b => { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+  function zipStore(files) {                       // [[name, string]] -> array of Uint8Array parts (stored, no compression)
+    const enc = new TextEncoder(), parts = [], central = []; let off = 0;
+    for (const [name, str] of files) {
+      const nb = enc.encode(name), db = enc.encode(str), crc = crc32(db), h = new DataView(new ArrayBuffer(30));
+      h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(12, 0x21, true);
+      h.setUint32(14, crc, true); h.setUint32(18, db.length, true); h.setUint32(22, db.length, true); h.setUint16(26, nb.length, true);
+      parts.push(new Uint8Array(h.buffer), nb, db);
+      const c = new DataView(new ArrayBuffer(46));
+      c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint16(14, 0x21, true);
+      c.setUint32(16, crc, true); c.setUint32(20, db.length, true); c.setUint32(24, db.length, true); c.setUint16(28, nb.length, true); c.setUint32(42, off, true);
+      central.push(new Uint8Array(c.buffer), nb); off += 30 + nb.length + db.length;
+    }
+    const cd = central.reduce((s, b) => s + b.length, 0), e = new DataView(new ArrayBuffer(22));
+    e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true); e.setUint32(12, cd, true); e.setUint32(16, off, true);
+    return parts.concat(central, [new Uint8Array(e.buffer)]);
+  }
+  async function zipDeflate(files) {              // same as zipStore but compressed (browser CompressionStream); falls back to stored
+    if (typeof CompressionStream === 'undefined') return zipStore(files);
+    const enc = new TextEncoder(), parts = [], central = []; let off = 0;
+    for (const [name, str] of files) {
+      const nb = enc.encode(name), db = enc.encode(str), crc = crc32(db);
+      const cb = new Uint8Array(await new Response(new Blob([db]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());
+      const h = new DataView(new ArrayBuffer(30));
+      h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, 8, true); h.setUint16(12, 0x21, true);
+      h.setUint32(14, crc, true); h.setUint32(18, cb.length, true); h.setUint32(22, db.length, true); h.setUint16(26, nb.length, true);
+      parts.push(new Uint8Array(h.buffer), nb, cb);
+      const c = new DataView(new ArrayBuffer(46));
+      c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint16(10, 8, true); c.setUint16(14, 0x21, true);
+      c.setUint32(16, crc, true); c.setUint32(20, cb.length, true); c.setUint32(24, db.length, true); c.setUint16(28, nb.length, true); c.setUint32(42, off, true);
+      central.push(new Uint8Array(c.buffer), nb); off += 30 + nb.length + cb.length;
+    }
+    const cd = central.reduce((s, b) => s + b.length, 0), e = new DataView(new ArrayBuffer(22));
+    e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true); e.setUint32(12, cd, true); e.setUint32(16, off, true);
+    return parts.concat(central, [new Uint8Array(e.buffer)]);
+  }
+  function xlsxFiles(sheets) {
+    const xe = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+    const fonts = ['<font><sz val="10"/><name val="Arial"/></font>'], fills = ['<fill><patternFill patternType="none"/></fill>', '<fill><patternFill patternType="gray125"/></fill>'];
+    const borders = ['<border><left/><right/><top/><bottom/><diagonal/></border>', '<border>' + ['left', 'right', 'top', 'bottom'].map(p => `<${p} style="thin"><color rgb="FFBFBFBF"/></${p}>`).join('') + '<diagonal/></border>'];
+    const numFmts = [], xfs = ['<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'], xfIx = {}, idx = (a, s) => { let i = a.indexOf(s); if (i < 0) { a.push(s); i = a.length - 1; } return i; };
+    const styleId = key => { if (!key) return 0; if (key in xfIx) return xfIx[key]; const sp = XS.S[key]; if (!sp) return 0;
+      const f = sp.font || {}, fontId = idx(fonts, `<font>${f.b ? '<b/>' : ''}${f.i ? '<i/>' : ''}<sz val="${f.sz || 10}"/>${f.color ? `<color rgb="FF${f.color}"/>` : ''}<name val="Arial"/></font>`);
+      const fillId = sp.fill ? idx(fills, `<fill><patternFill patternType="solid"><fgColor rgb="FF${sp.fill}"/><bgColor indexed="64"/></patternFill></fill>`) : 0;
+      const numFmtId = sp.nf ? 164 + idx(numFmts, sp.nf) : 0, a = sp.align || {};
+      const al = (a.h || a.v || a.wrap) ? `<alignment${a.h ? ` horizontal="${a.h}"` : ''}${a.v ? ` vertical="${a.v}"` : ''}${a.wrap ? ' wrapText="1"' : ''}/>` : '';
+      xfs.push(`<xf numFmtId="${numFmtId}" fontId="${fontId}" fillId="${fillId}" borderId="${sp.border ? 1 : 0}" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"${al ? ' applyAlignment="1"' : ''}>${al}</xf>`);
+      return (xfIx[key] = xfs.length - 1); };
+    const files = [], dn = [];
+    sheets.forEach((sh, si) => {
+      const L = layoutSheet(sh), merges = [];
+      const cols = '<cols>' + L.widths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w.toFixed(1)}" customWidth="1"/>`).join('') + '</cols>';
+      const rowsX = sh.rows.map((r, ri) => { let ci = 0; const R1 = ri + 1;
+        const cs = (r.c || []).map(x => { const c0 = ci; ci += 1 + (x && x.m || 0); if (!x) return '';
+          if (x.m) merges.push(`${colL(c0)}${R1}:${colL(c0 + x.m)}${R1}`);
+          const ref = colL(c0) + R1, s = styleId(x.s), sa = s ? ` s="${s}"` : '', num = typeof x.v === 'number' && isFinite(x.v);
+          let o;
+          if (x.f) o = `<c r="${ref}"${sa}${num ? '' : ' t="str"'}><f>${xe(x.f)}</f>${x.v == null || x.v === '' ? '' : `<v>${num ? x.v : xe(x.v)}</v>`}</c>`;
+          else if (num) o = `<c r="${ref}"${sa}><v>${x.v}</v></c>`;
+          else if (x.v == null || x.v === '' || typeof x.v === 'number') o = s ? `<c r="${ref}"${sa}/>` : '';
+          else o = `<c r="${ref}"${sa} t="inlineStr"><is><t xml:space="preserve">${xe(x.v)}</t></is></c>`;
+          for (let k = 1; k <= (x.m || 0); k++) if (s) o += `<c r="${colL(c0 + k)}${R1}"${sa}/>`;
+          return o; }).join('');
+        const h = L.heights[ri]; return `<row r="${R1}"${h ? ` ht="${Math.round(h)}" customHeight="1"` : ''}>${cs}</row>`; }).join('');
+      const fr = sh.freeze, pane = fr && (fr[0] || fr[1]) ? `<pane${fr[1] ? ` xSplit="${fr[1]}"` : ''}${fr[0] ? ` ySplit="${fr[0]}"` : ''} topLeftCell="${colL(fr[1] || 0)}${(fr[0] || 0) + 1}" activePane="${fr[0] && fr[1] ? 'bottomRight' : fr[0] ? 'bottomLeft' : 'topRight'}" state="frozen"/>` : '';
+      let af = ''; if (sh.filter) { const ref = `A${sh.filter[0]}:${colL(sh.filter[2] - 1)}${sh.filter[1]}`; af = `<autoFilter ref="${ref}"/>`;
+        dn.push(`<definedName name="_xlnm._FilterDatabase" localSheetId="${si}" hidden="1">'${xe(sh.name.slice(0, 31).replace(/'/g, "''"))}'!$A$${sh.filter[0]}:$${colL(sh.filter[2] - 1)}$${sh.filter[1]}</definedName>`); }
+      const mg = merges.length ? `<mergeCells count="${merges.length}">${merges.map(m => `<mergeCell ref="${m}"/>`).join('')}</mergeCells>` : '';
+      const cf = (sh.cf || []).filter(c => c.ref).map((c, i) => `<conditionalFormatting sqref="${c.ref}"><cfRule type="colorScale" priority="${i + 1}"><colorScale><cfvo type="min"/><cfvo type="percentile" val="50"/><cfvo type="max"/>${(c.hiGood === false ? ['63BE7B', 'FFEB84', 'F8696B'] : ['F8696B', 'FFEB84', '63BE7B']).map(z => `<color rgb="FF${z}"/>`).join('')}</colorScale></cfRule></conditionalFormatting>`).join('');
+      files.push([`xl/worksheets/sheet${si + 1}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetViews><sheetView workbookViewId="0" showGridLines="0"${si === 0 ? ' tabSelected="1"' : ''}>${pane}</sheetView></sheetViews><sheetFormatPr defaultRowHeight="13.2"/>${cols}<sheetData>${rowsX}</sheetData>${af}${mg}${cf}<pageMargins left="0.5" right="0.5" top="0.6" bottom="0.6" header="0.3" footer="0.3"/></worksheet>`]);
+    });
+    const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${numFmts.length ? `<numFmts count="${numFmts.length}">${numFmts.map((f, i) => `<numFmt numFmtId="${164 + i}" formatCode="${xe(f)}"/>`).join('')}</numFmts>` : ''}<fonts count="${fonts.length}">${fonts.join('')}</fonts><fills count="${fills.length}">${fills.join('')}</fills><borders count="${borders.length}">${borders.join('')}</borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${xfs.length}">${xfs.join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+    const n = sheets.length;
+    return [['[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((s, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`],
+      ['_rels/.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+      ['xl/workbook.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView/></bookViews><sheets>${sheets.map((s, i) => `<sheet name="${xe(s.name.slice(0, 31))}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>${dn.length ? `<definedNames>${dn.join('')}</definedNames>` : ''}<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`],
+      ['xl/_rels/workbook.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((s, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${n + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`],
+      ['xl/styles.xml', styles]].concat(files);
+  }
+
+  function reportSheets(R) {
+    const S = R.summary, site = R.site, procL = R.cfg.procs.join(' + '), C_ = (v, s, o) => Object.assign({ v, s }, o || {});
+    const end1 = new Date(R.end - 1), MO = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const period = R.start.getMonth() === end1.getMonth() && R.start.getFullYear() === end1.getFullYear()
+      ? (R.start.getDate() === end1.getDate() ? `${MO[R.start.getMonth()]} ${R.start.getDate()}, ${R.start.getFullYear()}` : `${MO[R.start.getMonth()]} ${R.start.getDate()}\u2013${end1.getDate()}, ${R.start.getFullYear()}`)
+      : `${MO[R.start.getMonth()]} ${R.start.getDate()} \u2013 ${MO[end1.getMonth()]} ${end1.getDate()}, ${end1.getFullYear()}`;
+    const hr = m => (m || 0) / 60, allowOf = x => (x.allow || 0) + (x.pre || 0) + (x.eosA || 0) + (x.bkA || 0) + (x.lab || 0), nonOf = x => (x.fsx || 0) + (x.mid || 0) + (x.brk || 0) + (x.sf || 0);
+    const MH = [['Paid Hours', 'h'], ['Productive Hours', 'hP'], ['Allowed Hours (start-up, breaks, early in, last 5 min, labor tracked)', 'hA'], ['Fast Start Idle Hours', 'hG'], ['Unknown Idle Hours', 'hG'], ['Break & Lunch In/Out Hours', 'hB'], ['Strong Finish Hours', 'hG'], ['Non-Productive Hours', 'h'], ['Productive %', 'h'], ['Non-Productive %', 'h']];
+    // 10 metric cells starting at 0-based column c0 on sheet row r; sum = [r1, r2] makes the hour columns SUM() of the rows above
+    const mcells = (x, T, r, c0, sum) => { const p = T ? 'T' : '', A_ = i => colL(c0 + i) + r, paid = hr(x.paid), np = hr(nonOf(x));
+      return [paid, hr(x.prod), hr(allowOf(x)), hr(x.fsx), hr(x.mid), hr(x.brk), hr(x.sf)].map((v, i) => C_(v, p + 'n1', sum ? { f: `SUM(${colL(c0 + i)}${sum[0]}:${colL(c0 + i)}${sum[1]})` } : null))
+        .concat([C_(np, p + 'n1', { f: `${A_(3)}+${A_(4)}+${A_(5)}+${A_(6)}` }), C_(paid ? hr(x.prod) / paid : 0, p + 'p1', { f: `IFERROR(${A_(1)}/${A_(0)},0)` }), C_(paid ? np / paid : 0, p + 'p1', { f: `IFERROR(${A_(7)}/${A_(0)},0)` })]); };
+    const hrow = arr => ({ c: arr.map(([v, s]) => C_(v, s || 'h')) });
+    const title = (t, sub) => [{ c: [C_(t, 't', { nofit: 1 })] }].concat(sub ? [{ c: [C_(sub, 'sub', { nofit: 1 })] }] : []);
+    const sec = t => ({ c: [C_(t, 'sec', { nofit: 1 })] });
+    const fsOf = (arr, key, inKey, goal) => fsMetrics(arr.filter(x => x[inKey]).map(x => x[key]), goal);
+    const pv = v => v == null ? '' : v;
+    const shiftsDay = {}; R.shifts.forEach(x => { const k = isoD(new Date(x.start)); (shiftsDay[k] = shiftsDay[k] || []).push(x); });
+    const wkOf = k => { const d = parseYMD(k); d.setDate(d.getDate() - d.getDay()); return isoD(d); };
+    const sheets = [];
+    // 1. Site Summary
+    { const rows = title(`${site} ${procL} \u2013 Productive Time, ${period}`, `${S.n} associates \u00b7 ${R.shifts.length.toLocaleString()} shifts \u00b7 ${Math.round(hr(S.paid)).toLocaleString()} of ${Math.round(S.rollupPaidHrs || 0).toLocaleString()} FCLM paid hrs covered (${S.rollupPaidHrs ? Math.round(hr(S.paid) / S.rollupPaidHrs * 100) : 0}%, see Run Log) \u00b7 ${R.cfg.allowanceMin}-min start-up allowance \u00b7 definitions on 'How to Run & FAQ'`);
+      rows.push({ c: [] }, hrow([['Group'], ['Associates']].concat(MH, [[VOLN], [(VOLN + ' / Paid Hour')], [(VOLN + ' / Productive Hour')]])));
+      const grp = (lbl, list, T, sum) => { const r = rows.length + 1, x = summarize(list), p = T ? 'T' : '';
+        return { c: [C_(lbl, p + 'x'), C_(list.length, p + 'n0', sum ? { f: `SUM(B${sum[0]}:B${sum[1]})` } : null)].concat(mcells(x, T, r, 2, sum),
+          [C_(x.cases, p + 'n0', sum ? { f: `SUM(M${sum[0]}:M${sum[1]})` } : null), C_(x.paid ? x.cases / hr(x.paid) : 0, p + 'n2', { f: `IFERROR(M${r}/C${r},0)` }), C_(x.prod ? x.cases / hr(x.prod) : 0, p + 'n2', { f: `IFERROR(M${r}/D${r},0)` })]) }; };
+      const g0 = rows.length + 1;
+      [...new Set(R.assoc.map(a => a.type || 'Other'))].sort().forEach(g => rows.push(grp(g, R.assoc.filter(a => (a.type || 'Other') === g))));
+      const g1 = rows.length, siteRow = rows.length + 1; rows.push(grp(site, R.assoc, true, [g0, g1]), { c: [] }, { c: [] });
+      rows.push(sec(`Fast Start \u2013 first scan \u2264 ${R.cfg.fsGoal} min after SOS, \u2264 ${R.cfg.brkGoal} min after the scheduled end of break and of lunch`));
+      rows.push(hrow([['Measure', 'hG'], ['Associate-shifts', 'hG'], ['Compliance %', 'hG'], ['TP90 (min)', 'hG'], ['Avg (min)', 'hG'], ['Over Goal', 'hG'], ['Min Lost', 'hG']]));
+      [[`SOS (goal ${R.cfg.fsGoal})`, S.fs], [`Back from break (goal ${R.cfg.brkGoal})`, S.brkFs], [`Back from lunch (goal ${R.cfg.brkGoal})`, S.lunFs || {}]].forEach(([l, m]) =>
+        rows.push({ c: [C_(l, 'x'), C_(m.count || 0, 'n0'), C_(pv(m.compliance), 'p1'), C_(pv(m.tp90), 'd1'), C_(pv(m.avg), 'd1'), C_(m.overGoal || 0, 'n0'), C_(m.minutesLost || 0, 'n0')] }));
+      rows.push({ c: [] }, sec('Where the non-productive time goes'), hrow([['Lever'], ['Hours'], ['% of Paid'], ['% of Non-Productive']]));
+      const np = nonOf(S) || 1;
+      [['Unknown Idle (mid-shift)', S.mid, 'G'], ['Fast Start Idle', S.fsx, 'F'], ['Break & Lunch In/Out', S.brk, 'H'], ['Strong Finish', S.sf, 'I']].forEach(([l, v, col]) => { const r = rows.length + 1;
+        rows.push({ c: [C_(l, 'x'), C_(hr(v), 'n1', { f: `$${col}$${siteRow}` }), C_(S.paid ? v / S.paid : 0, 'p1', { f: `IFERROR(B${r}/$C$${siteRow},0)` }), C_(v / np, 'p1', { f: `IFERROR(B${r}/$J$${siteRow},0)` })] }); });
+      sheets.push({ name: 'Site Summary', rows }); }
+    // 2. Rate Impact
+    { const RI = rateImpact(R), rows = title(`${site} \u2013 What productive time is worth in rate, ${period}`);
+      rows.push({ c: [C_("Rate (cases per paid hour) = cases per productive hour \u00d7 productive %. 'Rate' below applies the share of the speed-holds gain actually seen in KRB2 Nov 2026 data (TOP 94%, CTI 63%) \u2013 use it as the planning number. Single-process associates only. Edit the yellow Custom cell to try any number of points.", 'note', { m: 6 })] }, { c: [] }, sec('Baseline'));
+      rows.push(hrow([['Process'], ['Paid Hours'], ['Productive %'], [(VOLN + ' / Paid Hr (rate)')], [(VOLN + ' / Productive Hr (speed)')], ['Rate gain per +1 pt'], ['Realized vs speed-holds']]));
+      const base = {};
+      RI.list.forEach(x => { const r = rows.length + 1; base[x.p] = r;
+        rows.push({ c: [C_(PROCS[x.p].label, 'x'), C_(x.paid, 'n1'), C_(x.pp, 'p1'), C_(x.cph, 'n2'), C_(x.cpph, 'n2'), C_(x.k * x.cpph / 100, 'n2', { f: `G${r}*E${r}/100` }), C_(x.k, 'p1')] }); });
+      if (!RI.list.length) rows.push({ c: [C_('Not enough single-process hours in this window to model rate.', 'x', { nofit: 1 })] });
+      rows.push({ c: [] }, sec('Scenarios \u2013 what rate would be'));
+      RI.list.forEach(x => { const B_ = base[x.p], at = d => x.cph + x.k * x.cpph * d;
+        rows.push({ c: [C_(PROCS[x.p].label, 'hL', { m: 5 })] });
+        rows.push(hrow([['Scenario'], ['Added productive time (pts)'], ['New Productive %'], ['Rate'], ['Rate change'], ['Paid hours saved at same cases']]));
+        [['+1 pt', 0.01], ['+2 pts', 0.02], ['+2.5 pts', 0.025], ['+3 pts', 0.03], ['+4 pts', 0.04], ['+5 pts', 0.05], ['+2.5% of current', x.pp * 0.025, 'rel', 0.025], ['+5% of current', x.pp * 0.05, 'rel', 0.05], ['Custom (edit yellow cell)', 0.06, 'cust']].forEach(([l, d, kind, rel]) => { const r = rows.length + 1;
+          rows.push({ c: [C_(l, kind === 'cust' ? 'Tx' : 'x'), C_(d, kind === 'cust' ? 'Yp1' : 'p1', kind === 'rel' ? { f: `$C$${B_}*${rel}` } : null), C_(x.pp + d, 'p1', { f: `$C$${B_}+B${r}` }), C_(at(d), 'Gn2', { f: `$D$${B_}+$G$${B_}*$E$${B_}*B${r}` }),
+            C_(at(d) / x.cph - 1, 'Gg1', { f: `D${r}/$D$${B_}-1` }), C_(x.paid * (1 - x.cph / at(d)), 'n0', { f: `$B$${B_}*(1-$D$${B_}/D${r})` })] }); });
+        rows.push({ c: [] }); });
+      const top = RI.list.find(x => x.p === 'TOP') || RI.list[0];
+      if (top) { const T_ = base[top.p], P = hr(S.paid);
+        rows.push(sec(`Where the points come from (if each goal were hit) \u2013 ${top.p}`), hrow([['Lever'], ['Hours recovered'], ['Points of productive time'], [`${top.p} rate`], ['Rate change']]));
+        const lv = [['SOS Fast Start to goal', hr(S.fs.minutesLost)], ['Back from break to goal', hr(S.brkFs.minutesLost)], ['Back from lunch to goal', hr(S.lunFs && S.lunFs.minutesLost)], ['Strong Finish cut in half', hr(S.sf) / 2], ['Unknown Idle cut 10%', hr(S.mid) * 0.1]];
+        const l0 = rows.length + 1;
+        lv.concat([['All of the above', lv.reduce((s, z) => s + z[1], 0), 1]]).forEach(([l, h, T]) => { const r = rows.length + 1, d = P ? h / P : 0, r_ = top.cph + top.k * top.cpph * d;
+          rows.push({ c: [C_(l, T ? 'Tx' : 'x'), C_(h, T ? 'Tn0' : 'n0', T ? { f: `SUM(B${l0}:B${r - 1})` } : null), C_(d, T ? 'Tp1' : 'p1', { f: `B${r}/${P.toFixed(3)}` }), C_(r_, 'Gn2', { f: `$D$${T_}+$G$${T_}*$E$${T_}*C${r}` }), C_(r_ / top.cph - 1, 'Gg1', { f: `D${r}/$D$${T_}-1` })] }); });
+        rows.push({ c: [] }, { c: [C_(`Hours recovered = paid time lost beyond each goal in this window (Fast Start / break / lunch Min Lost) or the share of the bucket shown. Points = hours \u00f7 ${Math.round(P).toLocaleString()} paid hours. Assumes there is volume to fill the recovered time; if not, the gain shows up as fewer hours instead of higher rate.`, 'note', { m: 5 })] }); }
+      sheets.push({ name: 'Rate Impact', rows, widths: [34] }); }
+    // 3/4. By Week, By Day
+    const periodSheet = (name, list, lbl, keyOf) => {
+      const rows = title(`${site} ${procL} \u2013 By ${lbl}`); rows.push({ c: [] });
+      rows.push(hrow([[lbl === 'Week' ? 'Week Starting (Sun)' : 'Day'], ['Shifts']].concat(MH, [[`SOS \u2264 ${R.cfg.fsGoal} min %`], ['SOS TP90 (min)'], [`Break \u2264 ${R.cfg.brkGoal} min %`], [`Lunch \u2264 ${R.cfg.brkGoal} min %`]])));
+      list.forEach(D => { const r = rows.length + 1, sh = keyOf(D), so = fsOf(sh, 'fsMin', 'inFS', R.cfg.fsGoal), bo = fsOf(sh, 'brkMin', 'inBrk', R.cfg.brkGoal), lo = fsOf(sh, 'lunMin', 'inLun', R.cfg.brkGoal);
+        rows.push({ c: [C_(D.week || D.day, 'x'), C_(D.n || 0, 'n0')].concat(mcells(D, false, r, 2), [C_(pv(so.compliance), 'p1'), C_(pv(so.tp90), 'd1'), C_(pv(bo.compliance), 'p1'), C_(pv(lo.compliance), 'p1')]) }); });
+      const a = 4, b = 3 + list.length, rg = c => list.length > 1 ? `${c}${a}:${c}${b}` : '';
+      return { name, rows, freeze: [3, 1], cf: [{ ref: rg('K') }, { ref: rg('L'), hiGood: false }, { ref: rg('M') }, { ref: rg('N'), hiGood: false }, { ref: rg('O') }, { ref: rg('P') }] }; };
+    const wkShifts = {}; Object.entries(shiftsDay).forEach(([k, v]) => { const w2 = wkOf(k); (wkShifts[w2] = wkShifts[w2] || []).push(...v); });
+    sheets.push(periodSheet('By Week', R.byWeek || [], 'Week', D => wkShifts[D.week] || []));
+    sheets.push(periodSheet('By Day', R.byDay || [], 'Day', D => shiftsDay[D.day] || []));
+    // 5. By Manager
+    { const rows = title(`${site} ${procL} \u2013 By Manager (ranked by Productive %)`); rows.push({ c: [] });
+      rows.push(hrow([['Manager'], ['Associates']].concat(MH, [[`SOS \u2264 ${R.cfg.fsGoal} min %`], [`Break \u2264 ${R.cfg.brkGoal} min %`], [`Lunch \u2264 ${R.cfg.brkGoal} min %`], [VOLN], [(VOLN + ' / Paid Hour')], [(VOLN + ' / Productive Hour')]])));
+      const mrow = (l, m, fsm, brm, lum, T, sum) => { const r = rows.length + 1, p = T ? 'T' : '';
+        return { c: [C_(l, p + 'x'), C_(m.n, p + 'n0', sum ? { f: `SUM(B${sum[0]}:B${sum[1]})` } : null)].concat(mcells(m, T, r, 2, sum), [C_(fsm && fsm.compliance != null ? fsm.compliance : '', p + 'p1'), C_(brm && brm.compliance != null ? brm.compliance : '', p + 'p1'), C_(lum && lum.compliance != null ? lum.compliance : '', p + 'p1'),
+          C_(m.cases, p + 'n0', sum ? { f: `SUM(P${sum[0]}:P${sum[1]})` } : null), C_(m.paid ? m.cases / hr(m.paid) : 0, p + 'n2', { f: `IFERROR(P${r}/C${r},0)` }), C_(m.prod ? m.cases / hr(m.prod) : 0, p + 'n2', { f: `IFERROR(P${r}/D${r},0)` })]) }; };
+      const M_ = [...R.byMgr].sort((a, b) => b.prodPct - a.prodPct); M_.forEach(m => rows.push(mrow(m.mgr, m, m.fsm, m.brm, m.lum)));
+      rows.push(mrow(site, S, S.fs, S.brkFs, S.lunFs, true, [4, 3 + M_.length]));
+      const rg = c => M_.length > 1 ? `${c}4:${c}${3 + M_.length}` : '';
+      sheets.push({ name: 'By Manager', rows, freeze: [3, 1], cf: [{ ref: rg('K') }, { ref: rg('L'), hiGood: false }, { ref: rg('M') }, { ref: rg('N') }, { ref: rg('O') }] }); }
+    // 6. By Associate
+    { const rows = title(`${site} ${procL} \u2013 By Associate (ranked by Productive %)`); rows.push({ c: [] });
+      rows.push(hrow([['Name'], ['ID'], ['Process'], ['Manager']].concat(MH, [['Shifts'], ['Avg Time to First Scan (min)'], ['Blue Segments'], ['Longest Blue (min)'], [VOLN], [(VOLN + ' / Paid Hour')], [(VOLN + ' / Productive Hour')], ['FCLM Check']])));
+      const A = [...R.assoc].sort((a, b) => b.prodPct - a.prodPct);
+      A.forEach(a => { const r = rows.length + 1; rows.push({ c: [C_(a.name, 'x'), C_(String(a.id), 'x'), C_(a.procs.join('+'), 'x'), C_(a.mgr, 'x')].concat(mcells(a, false, r, 4), [C_(a.shifts || 0, 'n0'), C_(pv(a.ttfpAvg), 'd1'), C_(a.blueN || 0, 'n0'), C_(a.blueMax || 0, 'd1'), C_(a.cases, 'n0'),
+        C_(a.paid ? a.cases / hr(a.paid) : 0, 'n2', { f: `IFERROR(S${r}/E${r},0)` }), C_(a.prod ? a.cases / hr(a.prod) : 0, 'n2', { f: `IFERROR(S${r}/F${r},0)` }), C_(a.check, 'x')]) }); });
+      const r = rows.length + 1, sum = [4, 3 + A.length];
+      rows.push({ c: [C_(site, 'Tx'), C_('', 'Tx'), C_('', 'Tx'), C_('', 'Tx')].concat(mcells(S, true, r, 4, sum), [C_(R.shifts.length, 'Tn0', { f: `SUM(O${sum[0]}:O${sum[1]})` }), C_('', 'Tx'), C_('', 'Tx'), C_('', 'Tx'), C_(S.cases, 'Tn0', { f: `SUM(S${sum[0]}:S${sum[1]})` }),
+        C_(S.paid ? S.cases / hr(S.paid) : 0, 'Tn2', { f: `IFERROR(S${r}/E${r},0)` }), C_(S.prod ? S.cases / hr(S.prod) : 0, 'Tn2', { f: `IFERROR(S${r}/F${r},0)` }), C_('', 'Tx')]) });
+      const rg = c => A.length > 1 ? `${c}4:${c}${3 + A.length}` : '';
+      sheets.push({ name: 'By Associate', rows, freeze: [3, 1], filter: [3, 3 + A.length, 22], cf: [{ ref: rg('M') }, { ref: rg('N'), hiGood: false }] }); }
+    // 7. How to Run & FAQ
+    { const sch = R.cfg.sched || {}, d = sch.day || [], n = sch.night || [];
+      const rows = [{ c: [C_('SDC Productive Time \u2013 How to Run & FAQ', 't', { m: 1, nofit: 1 })] }, { c: [] }];
+      FAQ_TXT.forEach(([sname, items]) => { rows.push({ c: [C_(sname, 'sh', { m: 1 })] });
+        items.forEach(([k, v]) => rows.push({ c: [C_(k, 'fk'), C_(k === 'Break & Lunch In/Out' ? `Idle right before the scheduled paid break or lunch starts, or after it ends until the first scan. The 30-min window itself is Allowed. ${site}: lunch ${d[3] || ''} / break ${d[2] || ''} (day), lunch ${n[3] || ''} / break ${n[2] || ''} (night).` : v, 'fv')] }));
+        rows.push({ c: [] }); });
+      sheets.push({ name: 'How to Run & FAQ', rows, widths: [26, 100] }); }
+    // 8. Clock-in & Clock-out
+    { const sch = R.cfg.sched || { day: [], night: [] }, tm = v => { if (!v) return ''; const x = new Date(v); return `${pad(x.getMonth() + 1)}/${pad(x.getDate())} ${pad(x.getHours())}:${pad(x.getMinutes())}`; };
+      const SH = R.shifts, E1 = SH.filter(x => x.earlyIn >= 1).length, L1 = SH.filter(x => x.lateIn >= 1).length, O1 = SH.filter(x => x.earlyOut > R.cfg.eosAllowMin).length, LO = SH.filter(x => (x.lunOver || 0) >= 1).length;
+      const rows = title(`${site} \u2013 Clock-in & Clock-out vs standard shift, ${period}`, `Day ${sch.day[0]}\u2013${sch.day[1]} \u00b7 Night ${sch.night[0]}\u2013${sch.night[1]} (${R.cfg.tz}). Lunch ${sch.day[3] || ''} / break ${sch.day[2] || ''} (day), lunch ${sch.night[3] || ''} / break ${sch.night[2] || ''} (night).`);
+      rows.push({ c: [C_(`${SH.length.toLocaleString()} shifts: ${E1.toLocaleString()} clocked in before SOS, ${L1.toLocaleString()} after SOS, ${O1.toLocaleString()} clocked out more than ${R.cfg.eosAllowMin} min before EOS (incl. VTO), ${LO.toLocaleString()} lunches over 30 min.`, 'sub', { nofit: 1 })] });
+      rows.push(hrow([['Associate'], ['ID'], ['Manager'], ['Shift'], ['SOS'], ['Clock-in'], ['Early Clock-in (min)'], ['Late Clock-in (min)'], ['Min to First Scan'], ['Min to First Scan after Break'], ['Lunch Out'], ['Lunch In'], ['Lunch Over 30 (min)'], ['Min to First Scan after Lunch'], ['Last Scan'], ['Clock-out'], ['EOS'], [`Left > ${R.cfg.eosAllowMin} min Early (min)`]]));
+      const Z = [...SH].sort((a, b) => (b.earlyOut - a.earlyOut) || (b.lateIn - a.lateIn));
+      Z.forEach(x => rows.push({ c: [C_(x.name, 'x'), C_(String(x.id), 'x'), C_(x.mgr, 'x'), C_(x.type === 'night' ? 'Night' : 'Day', 'x'), C_(tm(x.sos), 'x'), C_(tm(x.start), 'x'),
+        C_(x.earlyIn >= 1 ? Math.round(x.earlyIn) : '', 'd0'), C_(x.lateIn >= 1 ? Math.round(x.lateIn) : '', 'Rd0'), C_(x.fsMin, 'd0'), C_(pv(x.brkMin), 'd0'), C_(tm(x.lunOut), 'x'), C_(tm(x.lunIn), 'x'),
+        C_((x.lunOver || 0) >= 1 ? Math.round(x.lunOver) : '', 'Rd0'), C_(pv(x.lunMin), 'd0'), C_(tm(x.lastScan), 'x'), C_(x.clockOut ? tm(x.clockOut) : 'n/a', 'x'), C_(tm(x.eos), 'x'), C_(x.earlyOut > R.cfg.eosAllowMin ? Math.round(x.earlyOut) : '', 'Rd0')] }));
+      sheets.push({ name: 'Clock-in & Clock-out', rows, freeze: [4, 1], filter: [4, 4 + Z.length, 18] }); }
+    // 9. Bottom 25
+    { const rows = title(`${site} \u2013 Bottom 25 per process (engage the 5 marked YES)`, 'Ranked by productive % in the process each AA actually worked. Engage Now = the 5 worst still on the clock when this was run.');
+      rows.push(hrow([['Process'], ['Engage Now'], ['Engaged By'], ['Rank'], ['Associate'], ['ID'], ['HR Manager'], ['Hours in Process'], ['Productive % (process)'], ['Process Avg %'], ['Biggest Loss'], ['Biggest Loss (min)'], ['Times on List (14 days)']]));
+      Object.entries(R.bottom5 || {}).forEach(([p, B]) => B.list.forEach(x => rows.push({ c: [C_(p, 'x'), C_(x.engage ? 'YES' : x.away ? 'off clock' : '', x.engage ? 'Rx' : 'x'), C_((PROCS[p] ? PROCS[p].mgr : p), 'x'), C_(x.rank, 'n0'), C_(x.name, 'x'), C_(String(x.id), 'x'), C_(x.mgr, 'x'),
+        C_(hr(x.pPaid), 'n1'), C_(x.pPct, 'p1'), C_(B.avg, 'p1'), C_(x.loss, 'x'), C_(Math.round(x.lossMin), 'n0'), C_(x.repeat, 'n0')] })));
+      sheets.push({ name: 'Bottom 25', rows, freeze: [3, 1] }); }
+    // 10. Run Log
+    { const rows = [hrow([['Item'], ['Value']])], ok = R.assoc.filter(a => a.check === 'OK').length;
+      [['Site', site], ['Period', `${period} (${ts(R.start)} \u2192 ${ts(R.end)})`], ['Processes', procL], ['Tool version', R.version], ['Start-up allowance (min)', R.cfg.allowanceMin], ['Associates', S.n],
+        ['FCLM paid hrs (Function Rollup)', Math.round((S.rollupPaidHrs || 0) * 10) / 10], ['Paid hrs in this file', Math.round(hr(S.paid) * 10) / 10], ['Coverage of FCLM paid hrs', S.rollupPaidHrs ? (hr(S.paid) / S.rollupPaidHrs * 100).toFixed(1) + '%' : ''],
+        ['Associates that tie to FCLM', ok], ['Associate-weeks excluded (FCLM returned no Time Details)', (R.errors || []).length]].forEach(([k, v]) => rows.push({ c: [C_(k, 'fv'), C_(v, 'fv')] }));
+      (R.errors || []).forEach(e => rows.push({ c: [C_('Excluded', 'fv'), C_(e, 'fv')] }));
+      sheets.push({ name: 'Run Log', rows, widths: [34, 100] }); }
+    return sheets;
+  }
+  const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  function buildXlsx(R) {
+    const detail = sheetsFor(R).filter(s => s.name === 'Shifts & Fast Start' || (s.name === 'Segments' && (R.end - R.start) <= 8 * 864e5))
+      .map(s => ({ name: s.name === 'Segments' ? 'Segments (detail)' : 'Shifts (detail)', rows: [{ c: s.header.map(h => ({ v: h, s: 'h' })) }].concat(s.rows.map(r => ({ c: r.map(v => ({ v, s: 'x' })) }))), maxW: 30, freeze: [1, 1] }));
+    return zipDeflate(xlsxFiles(reportSheets(R).concat(detail)));
+  }
+  async function download(R) {
+    const btn = document.getElementById('sbptDl'), lbl = btn ? btn.textContent : ''; if (btn) btn.textContent = '\u23f3 Building Excel\u2026';
+    let blob; try { blob = new Blob(await buildXlsx(R), { type: XLSX_MIME }); } finally { if (btn) btn.textContent = lbl; }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = `SDC_ProductiveTime_${R.cfg.procs.join('-')}_${R.site}_${isoD(R.start)}_to_${isoD(new Date(R.end - 1))}.xlsx`; document.body.appendChild(a); a.click(); a.remove();
+  }
+
+
+  /* ---------------- presets ---------------- */
+  const PRESETS = [['cur', 'Current shift (live)'], ['prev', 'Previous shift'], ['yesterday', 'Yesterday (full day)'], ['wtd', 'This week'], ['lastweek', 'Last week (Sun\u2013Sat)'], ['mtd', 'This month'], ['lastmonth', 'Last month (full)'], ['page', "This report's dates"]];
+  const SHIFTS = [['auto', 'Auto'], ['all', 'All shifts'], ['day', 'Day shift'], ['night', 'Night shift']];
+  // returns { url, shift } using the site's standard SOS/EOS and its time zone
+  function presetUrl(wh, key, shiftSel, sc) {
+    const base = `${location.origin}/reports/functionRollup?reportFormat=HTML&processId=1003065&warehouseId=${encodeURIComponent(wh)}`;
+    const intra = (a, b) => base + `&spanType=Intraday&maxIntradayDays=1&startDateIntraday=${encodeURIComponent(fmtD(a))}&startHourIntraday=${a.getHours()}&startMinuteIntraday=0` +
+      `&endDateIntraday=${encodeURIComponent(fmtD(b))}&endHourIntraday=${b.getHours()}&endMinuteIntraday=${Math.floor(b.getMinutes() / 15) * 15}`;
+    const now = siteNow(sc.tz), pad2 = 2 * 3600e3, today = new Date(now); today.setHours(0, 0, 0, 0);
+    const win = (dayOff, ty) => { const b = new Date(today); b.setDate(b.getDate() + dayOff); return Object.assign(stdWindow(b, ty, sc), { type: ty }); };
+    const cands = [win(-1, 'night'), win(0, 'day'), win(0, 'night')];
+    const pick = def => shiftSel && shiftSel !== 'auto' ? shiftSel : def;
+    const ceilQ = d => { const x = new Date(d); x.setMinutes(Math.ceil((x.getMinutes() + 1) / 15) * 15, 0, 0); return x; };
+    // current = the most recent shift whose SOS - 2h has passed
+    const started = cands.filter(c => +c.sos - pad2 <= +now);
+    const cur = started[started.length - 1], prevI = cands.indexOf(cur) - 1, prev = prevI >= 0 ? cands[prevI] : win(-1, 'day');
+    if (key === 'cur') return { url: intra(new Date(+cur.sos - pad2), ceilQ(now)), shift: pick(cur.type), win: cur };
+    if (key === 'prev') return { url: intra(new Date(+prev.sos - pad2), new Date(Math.min(+prev.eos + pad2, +ceilQ(now)))), shift: pick(prev.type), win: prev };
+    const d = new Date(today);
+    if (key === 'yesterday') { d.setDate(d.getDate() - 1); return { url: base + '&spanType=Day&startDateDay=' + encodeURIComponent(fmtD(d)), shift: pick('all') }; }
+    const sun = new Date(d); sun.setDate(sun.getDate() - sun.getDay());
+    if (key === 'wtd') return { url: base + '&spanType=Week&startDateWeek=' + encodeURIComponent(fmtD(sun)), shift: pick('all') };
+    if (key === 'lastweek') { sun.setDate(sun.getDate() - 7); return { url: base + '&spanType=Week&startDateWeek=' + encodeURIComponent(fmtD(sun)), shift: pick('all') }; }
+    if (key === 'mtd' || key === 'lastmonth') { const m1 = new Date(d); m1.setDate(1); if (key === 'lastmonth') m1.setMonth(m1.getMonth() - 1);
+      return { url: base + '&spanType=Month&startDateMonth=' + encodeURIComponent(fmtD(m1)), shift: pick('all') }; }
+    return { url: location.href, shift: pick('all') };
+  }
+  function currentSite() {
+    const bs = document.getElementById('site-select'); if (bs && bs.value) return bs.value.trim();   // Sync Board: the site picked in the board
+    const q = new URL(location.href).searchParams.get('warehouseId'); if (q) return q;
+    const i = document.querySelector('#fcpn-site-form input'); return i && i.value ? i.value.trim() : '';
+  }
+
+  /* ---------------- on-page UI (styled after the network Fast Start Tracker) ---------------- */
+  const C = { navy: '#232F3E', blue: '#146EB4', label: '#444', red: '#D13212', green: '#067D62', grey: '#6B7684' };
+  const lab = s => `<label style="display:block;margin-bottom:7px;font-weight:600;color:${C.label};font-size:12px;letter-spacing:.02em">${s}</label>`;
+  const inp = 'width:100%;padding:9px 10px;border:1px solid #ccc;border-radius:5px;font-size:14px;box-sizing:border-box';
+  const hhmm = `type="text" inputmode="numeric" maxlength="5" placeholder="HH:MM" class="sdcHM" style="${inp};font-family:Consolas,monospace;text-align:center"`;
+  // 24-hour HH:MM: accepts 700, 0700, 7:00, 07:00 -> 07:00; returns '' if invalid
+  const toHM = v => { const s = String(v || '').trim().replace(/[^0-9:]/g, ''); let h, m;
+    if (s.includes(':')) [h, m] = s.split(':'); else if (s.length >= 3) { h = s.slice(0, s.length - 2); m = s.slice(-2); } else { h = s; m = '00'; }
+    h = +h; m = +m; if (!s || isNaN(h) || isNaN(m) || h > 23 || m > 59) return ''; return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0'); };
+  function ui(host) {
+    let ov = host; if (!ov || ov.getAttribute('data-sbpt-mounted')) return; ov.setAttribute('data-sbpt-mounted', '1');   // Sync Board: build inline in the tab, once
+    const onRollup = /functionRollup/.test(location.pathname) && /processId=1003065/.test(location.search);
+    ov.style.cssText = 'font-family:"Amazon Ember",Arial,sans-serif;';
+    ov.innerHTML = `<div class="sbpt-card" style="background:#fff;border-radius:8px;margin:0;width:100%;box-sizing:border-box;padding:18px 22px 22px;border:1px solid #ccc;color:#16191f">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:1px solid #eee;padding-bottom:12px;margin-bottom:20px">
+        <div><div style="font-size:26px;font-weight:700;color:${C.navy}">SDC Productive Time</div>
+        <div style="font-size:11px;color:#888;margin-top:2px">v${VERSION} \u00b7 TOP \u00b7 CTI \u00b7 Sort \u00b7 IC-QA \u00b7 Fast Start (SOS + break) \u00b7 Unknown Idle \u00b7 Strong Finish</div></div>
+        </div>
+      <div style="display:grid;grid-template-columns:0.8fr 1.15fr 1.15fr 0.7fr 0.7fr;gap:16px;align-items:end;margin-bottom:14px">
+        <div>${lab('WAREHOUSE ID')}<input id="sbptSite" value="${esc(currentSite())}" placeholder="KRB2" style="${inp};text-transform:uppercase"></div>
+        <div>${lab('PROCESS')}<select id="sbptProc" style="${inp}"><option value="TOP">Transfer Out Pick</option><option value="CTI">Case Transfer In (incl. Stow to Reserve)</option><option value="SORT">Sort (20lb / 5lb / Manual / RC)</option><option value="ICQA">IC-QA</option><option value="TOP,CTI">TOP + CTI</option><option value="TOP,CTI,SORT,ICQA">All departments</option></select></div>
+        <div>${lab('RANGE')}<select id="sbptRange" style="${inp}">${PRESETS.filter(p => p[0] !== 'page' || onRollup).map(p => `<option value="${p[0]}"${p[0] === (onRollup ? 'page' : 'cur') ? ' selected' : ''}>${p[1]}</option>`).join('')}</select></div>
+        <div>${lab('SOS GOAL (MIN)')}<input id="sbptGoal" type="number" value="${DEF.fsGoal}" min="1" max="60" style="${inp}"></div>
+        <div>${lab('BREAK GOAL (MIN)')}<input id="sbptBrk" type="number" value="${DEF.brkGoal}" min="1" max="60" style="${inp}"></div>
+      </div>
+      <div style="display:grid;grid-template-columns:0.8fr 1.15fr 1.15fr 1.15fr 0.25fr;gap:16px;align-items:end;margin-bottom:10px">
+        <div>${lab('START-UP (MIN)')}<input id="sbptAllow" type="number" value="${DEF.allowanceMin}" min="0" max="45" style="${inp}"></div>
+        <div>${lab('SHIFT')}<select id="sbptShift" style="${inp}">${SHIFTS.map(s => `<option value="${s[0]}">${s[1]}</option>`).join('')}</select></div>
+        <div>${lab('START-UP ENDED AT (24-HR, OPTIONAL)')}<input id="sbptSU" ${hhmm.replace('placeholder="HH:MM"', 'placeholder="e.g. 07:12"')}></div>
+        <div><label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:9px 14px;background:#f6f7f9;border-radius:5px;border:1px solid #ccc;white-space:nowrap">
+          <input type="checkbox" id="sbptNonFC" checked style="width:16px;height:16px;margin:0"><span style="font-weight:600;color:${C.label};font-size:13px">Remove NonFC</span></label></div>
+        <div></div>
+      </div>
+      <div style="font-size:12px;font-weight:700;color:${C.label};margin:4px 0 6px;display:flex;justify-content:space-between;align-items:center">
+        <span>SITE SCHEDULE <span style="font-weight:400;color:${C.grey}">(24-hour time, e.g. 07:00 / 17:30 \u00b7 breaks are 30 min)</span></span>
+        <span style="display:flex;align-items:center;gap:8px"><label style="font-weight:600;color:${C.label};font-size:12px">SITE TIME ZONE</label><select id="sbptTZ" style="${inp};width:190px">${TZS.map(z => `<option value="${z[0]}">${z[1]}</option>`).join('')}</select></span>
+      </div>
+      ${[['DAY', 'sbptDS', 'sbptDE', 'sbptDL', 'sbptDB'], ['NIGHT', 'sbptNS', 'sbptNE', 'sbptNL', 'sbptNB']].map(([nm, a, b, c1, c2]) => `
+      <div style="display:grid;grid-template-columns:70px 1fr 14px 1fr 14px 1fr 14px 1fr;gap:8px;align-items:end;margin-bottom:8px">
+        <div style="font-size:12px;font-weight:700;color:${C.navy};padding-bottom:10px">${nm}</div>
+        <div>${lab('SOS')}<input id="${a}" ${hhmm}></div><div style="padding-bottom:10px;color:${C.grey}">\u2192</div>
+        <div>${lab('EOS')}<input id="${b}" ${hhmm}></div><div style="padding-bottom:10px;color:${C.grey}">\u2192</div>
+        <div>${lab('1ST BREAK (LUNCH, UNPAID)')}<input id="${c1}" ${hhmm}></div><div style="padding-bottom:10px;color:${C.grey}">\u2192</div>
+        <div>${lab('2ND BREAK (PAID)')}<input id="${c2}" ${hhmm}></div>
+      </div>`).join('')}
+      <div id="sbptTZNote" style="font-size:12px;color:${C.red};margin:-4px 0 8px"></div>
+      <div style="font-size:12px;color:${C.grey};line-height:1.5;margin-bottom:22px">Shifts use the site's standard SOS/EOS, not the clock-in time. Fast Start = SOS (or a late clock-in) \u2192 first scan; goal <b>13 min</b>, and <b>18 min</b> after the scheduled end of break and of lunch (or the lunch punch-in, if later). Time inside the 30-min break/lunch windows is allowed; walking off before or slow back after counts as Break/Lunch In/Out. Clocking in before SOS is noted, not counted as idle. The last <b>5 min before EOS</b> are allowed; idle before that is Strong Finish. Start-up time is not counted as idle \u2013 AMs can enter when start-up ended. TP90 / Min Lost scored like the network Fast Start Tracker (0\u201360 min, NonFC removed). Schedule and time zone are saved per site. All times are 24-hour (military).</div>
+      <div style="display:flex;gap:12px;margin-bottom:22px">
+        <button id="sbptGo" style="background:${C.navy};color:#fff;border:0;border-radius:6px;padding:11px 22px;font-weight:700;font-size:14px;cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,.25)">\ud83d\udd0d Run Query</button>
+        <button id="sbptClr" style="background:${C.red};color:#fff;border:0;border-radius:6px;padding:11px 22px;font-weight:700;font-size:14px;cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,.25)">\ud83d\uddd1\ufe0f Clear Data</button>
+        <button id="sbptDl" style="display:none;background:${C.blue};color:#fff;border:0;border-radius:6px;padding:11px 22px;font-weight:700;font-size:14px;cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,.25)">\u2b07\ufe0f Download Excel</button>
+      </div>
+      <div id="sbptMsg" style="font-size:13px;color:#555;margin-bottom:10px"></div>
+      <h3 style="margin:0 0 12px;font-size:20px">Results</h3><div id="sbptOut"></div></div>`;
+    const $ = s => ov.querySelector(s);
+    const loadSite = () => { const wh = $('#sbptSite').value.trim().toUpperCase(), c = siteCfg(wh);
+      $('#sbptDS').value = c.day[0]; $('#sbptDE').value = c.day[1]; $('#sbptNS').value = c.night[0]; $('#sbptNE').value = c.night[1];
+      $('#sbptDB').value = c.day[2]; $('#sbptDL').value = c.day[3]; $('#sbptNB').value = c.night[2]; $('#sbptNL').value = c.night[3]; $('#sbptTZ').value = c.tz;
+      $('#sbptTZNote').textContent = !wh ? '' : !c.tzConfirmed ? `${wh}: time zone not on file \u2013 confirm SITE TIME ZONE before running (defaulting to Eastern).`
+        : !c.schedSaved ? `${wh}: shift times below are the network default \u2013 change them to ${wh}'s SOS / EOS / lunch / paid break before running. They're saved for ${wh} once you run.` : ''; };
+    $('#sbptSite').addEventListener('change', loadSite); loadSite();
+    ov.querySelectorAll('.sdcHM').forEach(el => el.addEventListener('blur', () => { if (!el.value) { el.style.borderColor = '#ccc'; return; } const v = toHM(el.value); el.style.borderColor = v ? '#ccc' : C.red; if (v) el.value = v; }));
+    $('#sbptClr').onclick = () => { $('#sbptOut').innerHTML = ''; $('#sbptMsg').textContent = ''; $('#sbptDl').style.display = 'none'; SDCIdle.state = null; };
+    $('#sbptGo').onclick = async () => {
+      const wh = $('#sbptSite').value.trim().toUpperCase(), msg = $('#sbptMsg'), out = $('#sbptOut');
+      if (!wh) { msg.innerHTML = `<span style="color:${C.red}">Enter a warehouse ID.</span>`; return; }
+      out.innerHTML = ''; $('#sbptDl').style.display = 'none'; $('#sbptGo').disabled = true;
+      try {
+        const t0 = Date.now();
+        const bad = ['#sbptDS', '#sbptDE', '#sbptDL', '#sbptDB', '#sbptNS', '#sbptNE', '#sbptNL', '#sbptNB'].filter(s => !toHM($(s).value));
+        if (bad.length || ($('#sbptSU').value && !toHM($('#sbptSU').value))) { bad.forEach(s => { $(s).style.borderColor = C.red; }); throw new Error('Enter schedule times in 24-hour HH:MM (e.g. 07:00, 17:30).'); }
+        ['#sbptDS', '#sbptDE', '#sbptDL', '#sbptDB', '#sbptNS', '#sbptNE', '#sbptNL', '#sbptNB', '#sbptSU'].forEach(s => { if ($(s).value) $(s).value = toHM($(s).value); });
+        const sc = { tz: $('#sbptTZ').value, brkLen: 30, lunLen: 30,
+          day: [$('#sbptDS').value || '07:00', $('#sbptDE').value || '17:30', $('#sbptDB').value || '14:00', $('#sbptDL').value || '10:30'],
+          night: [$('#sbptNS').value || '19:00', $('#sbptNE').value || '05:30', $('#sbptNB').value || '02:00', $('#sbptNL').value || '22:30'] };
+        saveSiteCfg(wh, sc); $('#sbptTZNote').textContent = '';
+        const pu = presetUrl(wh, $('#sbptRange').value, $('#sbptShift').value, sc);
+        const R = await run({ rollupUrl: pu.url, shift: pu.shift, tz: sc.tz, sched: { day: sc.day, night: sc.night, brkLen: sc.brkLen, lunLen: sc.lunLen }, procs: $('#sbptProc').value.split(','), allowanceMin: +$('#sbptAllow').value || 0, startupEnd: toHM($('#sbptSU').value) || '',
+          fsGoal: +$('#sbptGoal').value || 13, brkGoal: +$('#sbptBrk').value || 18, removeNonFC: $('#sbptNonFC').checked,
+          onProgress: s => { msg.textContent = `Processing associates\u2026 ${s.done} / ${s.total} (${Math.round((Date.now() - t0) / 1000)}s)`; } });
+        msg.innerHTML = `Done in ${Math.round((Date.now() - t0) / 1000)}s.${R.errors.length ? ` <span style="color:${C.red}">${R.errors.length} associate page(s) blank in FCLM \u2013 excluded (see Run Log in the Excel).</span>` : ''}`;
+        out.innerHTML = render(R);
+        out.querySelectorAll('.sdcB5copy').forEach(b => b.onclick = () => { const B = R.bottom5[b.dataset.b5];
+          const txt = B.list.filter(x => x.engage).map(x => [x.rank, x.name, x.id, (x.pPct * 100).toFixed(1) + '%', x.loss].join('\t')).join('\n');
+          (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => { b.textContent = 'Copied'; }, () => { b.textContent = 'Copy failed'; }); });
+        $('#sbptDl').style.display = 'inline-block'; $('#sbptDl').onclick = () => download(R);
+      } catch (err) { const m = err.message === 'AUTH' ? 'Midway session expired \u2013 refresh this FCLM page (tap your security key if asked) and click Run Query again.' : err.message; msg.innerHTML = `<span style="color:${C.red}">${esc(m)}</span>`; }
+      $('#sbptGo').disabled = false;
+    };
+  }
+  function render(R) {
+    const LV = R.live && (R.end - R.start) <= 18 * 3600e3;   // shift view only: live lists (no first scan yet, idle now) are hidden on week / month runs
+    const S = R.summary, g = R.cfg.fsGoal, P = x => (x * 100).toFixed(1) + '%', h = m => { const t = Math.round(m || 0); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); }, mn = m => Math.round(m), f1 = x => x == null ? '\u2013' : x.toFixed(1);
+    const tpc = v => v == null ? '#666' : v <= g ? C.green : C.red;
+    const th = (s, al) => `<th style="padding:8px;text-align:${al || 'left'};background:#f0f0f0;font-size:13px">${s}</th>`, td = (s, st) => `<td style="padding:7px 8px;border-bottom:1px solid #eee;${st || ''}">${s}</td>`;
+    const tile = (k, v, col) => `<div style="flex:1;min-width:130px;background:#f8f9fb;border:1px solid #e3e6ea;border-left:4px solid ${col || C.navy};border-radius:6px;padding:10px 14px"><div style="font-size:11px;color:#666;font-weight:600;letter-spacing:.03em">${k}</div><div style="font-size:24px;font-weight:700;color:${col || C.navy}">${v}</div></div>`;
+    const idleNow = LV ? R.assoc.filter(a => /^IDLE/.test(a.status || '')) : [];
+    const sch = R.cfg.sched, zn = (TZS.find(z => z[0] === R.cfg.tz) || ['', R.cfg.tz])[1];
+    const d2 = sch.day.slice(0, 2).join('\u2013'), n2 = sch.night.slice(0, 2).join('\u2013');
+    const shName = { all: `All shifts (Day ${d2} \u00b7 Night ${n2})`, day: `Day shift ${d2} \u00b7 break ${sch.day[2] || ''} \u00b7 lunch ${sch.day[3] || ''}`, night: `Night shift ${n2} \u00b7 break ${sch.night[2] || ''} \u00b7 lunch ${sch.night[3] || ''}` }[R.cfg.shift || 'all'] + ` \u00b7 ${zn} time`;
+    let html = `<div style="color:#666;font-size:13px;margin-bottom:14px"><b>${esc(R.site)}</b> \u00b7 ${esc(shName)} \u00b7 ${ts(R.start)} \u2192 ${ts(R.end)}${R.live ? ' <b style="color:' + C.blue + '">(live)</b>' : ''} \u00b7 ${S.n} associates</div>`;
+    if (R.tzDetected && tzAbbr(R.cfg.tz) && R.tzDetected !== tzAbbr(R.cfg.tz)) html += `<div style="margin:-6px 0 14px;padding:8px 12px;background:#fdecea;border-radius:6px;font-size:13px;color:${C.red}"><b>Check time zone:</b> FCLM shows this site in <b>${esc(R.tzDetected)}</b>, but the tool is set to <b>${esc(tzAbbr(R.cfg.tz))}</b>. Change SITE TIME ZONE and re-run.</div>`;
+    if (LV && R.newestPick) { const lag = Math.round((R.end - R.newestPick) / 60000); html += `<div style="margin:-6px 0 14px;font-size:12px;color:${lag > 15 ? C.red : C.grey}">Newest pick credited in FCLM: ${ts(R.newestPick).slice(11, 16)} (${lag} min ago).${lag > 15 ? ' FCLM may be behind \u2013 re-run in a few minutes before coaching on Idle now.' : ''}</div>`; }
+    const bg = R.cfg.brkGoal, cc = v => v == null ? '#666' : v >= 0.9 ? C.green : C.red;
+    html += `<div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:22px">${tile('PRODUCTIVE %', P(S.prodPct), C.green)}${tile('NON-PRODUCTIVE %', P(S.nonPct), C.red)}${tile(`SOS FAST START \u2264 ${g}`, S.fs.compliance == null ? '\u2013' : P(S.fs.compliance), cc(S.fs.compliance))}${tile('SOS TP90', S.fs.tp90 == null ? '\u2013' : f1(S.fs.tp90) + ' min', tpc(S.fs.tp90))}${tile(`BACK FROM BREAK \u2264 ${bg}`, S.brkFs.compliance == null ? '\u2013' : P(S.brkFs.compliance), cc(S.brkFs.compliance))}${tile(`BACK FROM LUNCH \u2264 ${bg}`, !S.lunFs || S.lunFs.compliance == null ? '\u2013' : P(S.lunFs.compliance), cc(S.lunFs && S.lunFs.compliance))}${LV ? tile('IDLE \u226510 MIN NOW', idleNow.length, idleNow.length ? C.red : C.green) : ''}${tile('CASES / PRODUCTIVE HOUR', S.cpph.toFixed(1))}</div>`;
+    if (R.bottom5 && Object.values(R.bottom5).some(v => v.list.length)) {
+      const hm2 = m => { const x = Math.round(m || 0); return Math.floor(x / 60) + ':' + String(x % 60).padStart(2, '0'); };
+      const who = Object.fromEntries(Object.keys(PROCS).map(k => [k, PROCS[k].mgr]));
+      html += `<h4 style="margin:0 0 2px">Bottom 25 \u2013 engage the 5 highlighted${LV ? ' now' : ' next shift'}</h4><div style="font-size:12px;color:${C.grey};margin-bottom:8px">Lowest productive % in the process each AA <b>actually worked</b> (labor-shared AAs land on the right list), only AAs below the process average, min ${LV ? '1' : '2'} h in the process, NonFC excluded. The <b>5 highlighted</b> are the worst still on the clock \u2013 if one clocks out, the next one moves up. Coach the biggest loss. <b>Repeat</b> = times picked for engagement in the last 14 days on this computer.</div>
+        <div style="display:grid;grid-template-columns:${Object.keys(R.bottom5).length > 1 ? '1fr 1fr' : '1fr'};gap:14px;margin-bottom:24px">` +
+        Object.entries(R.bottom5).map(([p, B]) => `<div style="border:1px solid #e3e3e3;border-radius:8px;padding:10px 12px">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><b>${PROCS[p] ? PROCS[p].label : p} \u2013 ${who[p] || p} <span style="font-weight:400;color:${C.grey}">(${B.list.length} below avg)</span></b>
+          <span style="font-size:12px;color:${C.grey}">avg ${(B.avg * 100).toFixed(1)}% \u00b7 ${B.n} AAs <button data-b5="${p}" class="sdcB5copy" style="margin-left:6px;border:1px solid #ccc;background:#fff;border-radius:4px;padding:2px 8px;cursor:pointer;font-size:12px">Copy 5</button></span></div>
+          <div style="max-height:430px;overflow:auto"><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr style="background:#f0f0f0;position:sticky;top:0"><th style="padding:5px;text-align:left">#</th><th style="padding:5px;text-align:left">Associate</th><th style="padding:5px;text-align:right">Prod %</th><th style="padding:5px;text-align:left">Biggest loss</th>${LV ? '<th style="padding:5px;text-align:left">Now</th>' : ''}<th style="padding:5px;text-align:right">Repeat</th></tr></thead><tbody>` +
+          (B.list.length ? B.list.map(x => `<tr style="border-bottom:1px solid #eee;${x.engage ? 'background:#fdecea;font-weight:600' : x.away ? 'color:#aaa' : ''}"><td style="padding:5px">${x.engage ? '\u2605 ' : ''}${x.rank}</td><td style="padding:5px">${esc(x.name)}${x.away ? ' <span style="font-size:11px">(off clock \u2013 skipped)</span>' : ''}<div style="color:#888;font-size:11px">${esc(x.id)} \u00b7 ${esc(x.mgr)}</div></td>
+            <td style="padding:5px;text-align:right;font-weight:700;color:${x.away ? '#aaa' : C.red}">${(x.pPct * 100).toFixed(1)}%</td><td style="padding:5px">${esc(x.loss)} <span style="color:#888">${hm2(x.lossMin)}</span></td>
+            ${LV ? `<td style="padding:5px;font-size:12px">${esc(x.status || '')}</td>` : ''}<td style="padding:5px;text-align:right;${x.repeat >= 2 ? 'color:' + C.red + ';font-weight:700' : ''}">${x.repeat ? x.repeat + '\u00d7' : '\u2013'}</td></tr>`).join('')
+          : `<tr><td colspan="6" style="padding:8px;color:${C.grey}">No one below average with enough time in the process.</td></tr>`) + `</tbody></table></div></div>`).join('') + `</div>`;
+    }
+    { const RI = rateImpact(R);
+      if (RI.list.length) {
+        const pc1 = v => (v * 100).toFixed(1) + '%', th2 = (s, al) => `<th style="padding:7px 8px;text-align:${al || 'right'};background:#f0f0f0;font-size:13px">${s}</th>`, tdr = (s, st) => `<td style="padding:6px 8px;text-align:right;border-bottom:1px solid #eee;${st || ''}">${s}</td>`;
+        html += `<h4 style="margin:0 0 2px">What it's worth in rate</h4><div style="font-size:12px;color:${C.grey};margin-bottom:8px">Rate = cases per productive hour \u00d7 productive %. Single-process associates only. Fast Start at goal is worth <b>${pc1(RI.pts.fs)}</b> productive time (${RI.fsHrs.toFixed(0)} hrs lost waiting for the first scan in this window). CTI realizes ~2/3 of the gain \u2013 part of CTI idle is waiting on inbound.</div>
+          <table style="width:100%;border-collapse:collapse;font-size:14px;margin-bottom:24px"><thead><tr>${th2('Process', 'left')}${th2('Productive %')}${th2('Rate now')}${RI.list[0].rows.map(r => th2(r.l)).join('')}</tr></thead><tbody>` +
+          RI.list.map(x => `<tr><td style="padding:6px 8px;border-bottom:1px solid #eee"><b>${x.p}</b> <span style="color:#888">(${x.n} AAs)</span></td>${tdr(pc1(x.pp))}${tdr(x.cph.toFixed(2), 'font-weight:700')}${x.rows.map(r => tdr(`${r.rate.toFixed(2)} <span style="color:${C.green};font-size:12px">+${(r.chg * 100).toFixed(1)}%</span><div style="color:#888;font-size:11px">${pc1(r.pp)} \u00b7 ${r.hrs.toFixed(0)} hrs</div>`)).join('')}</tr>`).join('') +
+          `</tbody></table><div style="font-size:12px;color:${C.grey};margin:-18px 0 22px">Under each rate: new productive % \u00b7 paid hours saved for the same cases in this window.</div>`;
+      } }
+    const thg = (s, span, bg2) => `<th colspan="${span}" style="padding:5px 8px;text-align:center;background:${bg2};color:#fff;font-size:12px;letter-spacing:.03em">${s}</th>`;
+    const thr = s => `<th style="padding:8px;text-align:right;background:#f0f0f0;font-size:13px">${s}</th>`;
+    const sep = 'border-left:2px solid #c9cdd3;';
+    html += `<h4 style="margin:0 0 2px">Where the hours go</h4><div style="font-size:12px;color:${C.grey};margin-bottom:8px">Hours:minutes (0:24 = 24 min). Paid = Productive + Allowed (start-up, scheduled break & lunch windows, last 5 min before EOS, pink labor-tracked time) + Early Clock-in (before SOS) + Non-Productive. Non-Productive is the total of the four buckets on the right.</div>
+      <table style="width:100%;border-collapse:collapse;font-size:14px;margin-bottom:24px"><thead>
+      <tr><th style="background:#fff"></th>${thg('PAID TIME', 4, C.navy)}${thg('NON-PRODUCTIVE (TOTAL)', 3, C.red)}${thg('NON-PRODUCTIVE BREAKDOWN', 4, '#8a5a00')}</tr>
+      <tr>${th('Manager (AAs)')}${thr('Paid')}${thr('Productive')}${thr('Allowed')}${thr('Early Clock-in')}${thr('Total').replace('text-align:right', sep + 'text-align:right')}${thr('% of Paid')}${thr('Per AA')}${thr('Fast Start').replace('text-align:right', sep + 'text-align:right')}${thr('Unknown Idle')}${thr('Break/Lunch In/Out')}${thr('Strong Finish')}</tr></thead><tbody>`;
+    const prow = (lbl, x, bold) => { const per = x.n ? x.nonprod / x.n : 0, R_ = 'text-align:right';
+      return `<tr${bold ? ' style="background:#eef3f8;font-weight:700;border-top:2px solid ' + C.blue + '"' : ''}>${td(esc(lbl))}${td(h(x.paid), R_)}${td(h(x.prod), R_ + ';color:' + C.green + ';font-weight:700')}${td(h((x.allow || 0) + (x.eosA || 0) + (x.bkA || 0) + (x.lab || 0)), R_ + ';color:#777')}${td(h(x.pre || 0), R_ + ';color:#777')}${td(h(x.nonprod), sep + R_ + ';font-weight:700;color:' + C.red)}${td(P(x.nonPct), R_ + ';color:' + C.red)}${td(h(per), R_)}${td(h(x.fsx), sep + R_)}${td(h(x.mid), R_)}${td(h(x.brk), R_)}${td(h(x.sf), R_)}</tr>`; };
+    const mg = [...R.byMgr].sort((a, b) => b.prodPct - a.prodPct);
+    html += mg.map(m => prow(`${m.mgr} (${m.n})`, m)).join('') + prow(`${R.site} (${S.n})`, S, true) + `</tbody></table>`;
+    html += `<h4 style="margin:0 0 8px">Fast Start \u2013 SOS \u2264 ${g} min \u00b7 back from break \u2264 ${bg} min \u00b7 back from lunch \u2264 ${bg} min (timed from the scheduled end)</h4><table style="width:100%;border-collapse:collapse;font-size:14px;margin-bottom:24px"><thead><tr>${th('Manager')}${th('SOS Compliance')}${th('SOS TP90')}${th('SOS Avg')}${th('AAs')}${th('Min Lost')}${th('Break Compliance')}${th('Break TP90')}${th('Break AAs')}${th('Lunch Compliance')}${th('Lunch TP90')}${th('Lunch AAs')}</tr></thead><tbody>`;
+    const tpb = v => v == null ? '#666' : v <= bg ? C.green : C.red;
+    const E0 = { compliance: null, tp90: null, count: 0 };
+    const frow = (lbl, m, b2, bold, l2 = E0) => `<tr${bold ? ' style="background:#eef3f8;font-weight:700;border-top:2px solid ' + C.blue + '"' : ''}>${td(esc(lbl))}${td(m.compliance == null ? '\u2013' : P(m.compliance), 'font-weight:700;color:' + cc(m.compliance))}${td(f1(m.tp90), 'color:' + tpc(m.tp90))}${td(f1(m.avg))}${td(m.count)}${td(m.minutesLost.toFixed(0), 'color:' + C.red)}${td(b2.compliance == null ? '\u2013' : P(b2.compliance), 'font-weight:700;color:' + cc(b2.compliance))}${td(f1(b2.tp90), 'color:' + tpb(b2.tp90))}${td(b2.count)}${td(l2.compliance == null ? '\u2013' : P(l2.compliance), 'font-weight:700;color:' + cc(l2.compliance))}${td(f1(l2.tp90), 'color:' + tpb(l2.tp90))}${td(l2.count)}</tr>`;
+    html += [...R.byMgr].filter(m => m.fsm.count || m.brm.count || (m.lum && m.lum.count)).sort((a, b) => (a.fsm.compliance ?? 2) - (b.fsm.compliance ?? 2)).map(m => frow(m.mgr, m.fsm, m.brm, false, m.lum || E0)).join('') + frow(R.site, S.fs, S.brkFs, true, S.lunFs || E0) + `</tbody></table>`;
+    { const ei = R.shifts.filter(x => x.earlyIn >= 1), multi = (R.end - R.start) > 26 * 3600e3;
+      // Everyone who was on site this shift and has clocked out before EOS (any amount early) \u2013 for headcount: did they leave with notice (VTO / call-out) or not?
+      const out = R.shifts.filter(x => x.clockOut && x.earlyOut > R.cfg.eosAllowMin).sort((a, b) => b.clockOut - a.clockOut);
+      const avg = a => a.length ? Math.round(a.reduce((s, x) => s + x, 0) / a.length) : 0;
+      const nm = (arr, f) => arr.slice().sort((a, b) => f(b) - f(a)).map(x => `${esc(x.name)} (${Math.round(f(x))}m)`).join(' \u00b7 ');
+      const hmE = m => { const x = Math.round(m); return x >= 60 ? `${Math.floor(x / 60)}h ${String(x % 60).padStart(2, '0')}m` : `${x}m`; };
+      const tOut = d => `${multi ? (d.getMonth() + 1) + '/' + d.getDate() + ' ' : ''}${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      const box = 'border-radius:6px;padding:10px 12px', list = 'color:#555;margin-top:4px;max-height:150px;overflow:auto;line-height:1.5';
+      html += `<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:-8px 0 6px;font-size:13px">
+        <div style="background:#f6f7f9;${box}"><b>Clocked in before SOS:</b> ${ei.length}${ei.length ? ` (avg ${avg(ei.map(x => x.earlyIn))} min early)` : ''}<div style="${list}">${ei.length ? nm(ei, x => x.earlyIn) : '\u2013'}</div></div>
+        <div style="background:#fff3e0;${box}"><b>Clocked out \u2013 ${R.live ? 'no longer on site' : 'left before EOS'}:</b> ${out.length}<div style="${list}">${out.length ? out.map(x => `${esc(x.name)} (out ${tOut(x.clockOut)}, ${hmE(x.earlyOut)} early)`).join(' \u00b7 ') : '\u2013'}</div></div></div>
+        <div style="font-size:12px;color:${C.grey};margin:0 0 22px">Check the clocked-out list against approved VTO, call-outs and moves \u2013 anyone not on those left without notifying.${R.live ? ` Off clock under ${R.cfg.lunchMaxMin || 45} min is treated as lunch and not listed yet.` : ''} Late clock-ins show in Fast Start (timed from clock-in).</div>`; }    if (LV) {
+      const wait = R.shifts.filter(x => (x.waiting || x.brkWaiting || x.lunWaiting) && !x.nonFC);
+      if (wait.length) html += `<div style="margin:-12px 0 22px;padding:10px 14px;background:#fff3e0;border-radius:6px;font-size:13px"><b>No first scan yet:</b> ${wait.map(x => `${esc(x.name)} (${x.waiting ? Math.round(x.ttfp) + 'm since SOS' : x.lunWaiting ? Math.round(x.lunMin) + 'm since lunch' : Math.round(x.brkMin) + 'm since break'})`).join(' \u00b7 ')}</div>`;
+    }
+    if (S.fsExcluded) html += `<div style="font-size:12px;color:${C.grey};margin:-16px 0 20px">${S.fsExcluded} shift(s) left out of Fast Start (NonFC or first pick > ${R.cfg.fsCap} min) \u2013 same rule as the network tracker. Their time still counts in productive time.</div>`;
+    const list = [...R.assoc].filter(a => a.paid > 0).sort((a, b) => LV ? ((b.idleNow || 0) - (a.idleNow || 0)) || (b.nonprod - a.nonprod) : b.nonprod - a.nonprod).slice(0, 25);
+    html += `<h4 style="margin:0 0 8px">${LV ? 'Associates \u2013 idle right now first' : 'Associates \u2013 most non-productive time first'} (top 25)</h4><table style="width:100%;border-collapse:collapse;font-size:14px"><thead><tr>${th('Associate')}${th('Manager')}${LV ? th('Now') + th('Idle Now (min)', 'right') : ''}${th('Paid Hours', 'right')}${th('Productive %', 'right')}${th('Time to First Scan (min)', 'right')}${th('Non-Productive (min)', 'right')}${th('Fast Start Idle (min)', 'right')}${th('Unknown Idle (min)', 'right')}${th('Break/Lunch In/Out (min)', 'right')}${th('Strong Finish (min)', 'right')}</tr></thead><tbody>`;
+    html += list.map(a => `<tr>${td(esc(a.name))}${td(esc(a.mgr))}${LV ? td(esc(a.status), /^IDLE/.test(a.status || '') ? 'color:' + C.red + ';font-weight:700' : '') + td(a.idleNow ? mn(a.idleNow) : '', 'text-align:right') : ''}${td(h(a.paid), 'text-align:right')}${td(P(a.prodPct), 'text-align:right')}${td(a.ttfpAvg == null ? '' : mn(a.ttfpAvg), 'text-align:right;color:' + (a.ttfpAvg > g ? C.red : 'inherit'))}${td(mn(a.nonprod), 'border-left:2px solid #c9cdd3;text-align:right;font-weight:700;color:' + C.red)}${td(mn(a.fsx), 'text-align:right')}${td(mn(a.mid), 'text-align:right')}${td(mn(a.brk), 'text-align:right')}${td(mn(a.sf), 'text-align:right')}</tr>`).join('') + `</tbody></table>`;
+    return html + `<div style="font-size:12px;color:${C.grey};margin-top:10px">All associates, shifts and segments are in the Excel download.</div>`;
+  }
+
+  SDCIdle = { version: VERSION, run, ui, download, sheetsFor, reportSheets, xlsxFiles, zipStore, buildXlsx, zipDeflate, presetUrl, state: null };
+  return { ui, abort: () => { if (SDCIdle.state) SDCIdle.state.abort = true; }, siteCfg, saveSiteCfg, pickBottom, presetUrl, toHM, SDCIdle };   // Sync Board: nothing runs until ui(host) is called
+}
+let sbPtApi=null;
+function sbPtMount(){
+    const host=document.getElementById('sb-pt-host');if(!host||host.getAttribute('data-sbpt-mounted'))return;
+    try{if(!sbPtApi)sbPtApi=sbPtCreate();sbPtApi.ui(host);}
+    catch(e){console.warn('[SB-PT] mount failed',e);try{host.removeAttribute('data-sbpt-mounted');host.innerHTML='<div style="padding:16px;color:#c62828;">Productive Time could not start: '+sbEsc((e&&e.message)||String(e))+'</div>';}catch(e2){}}
+}
+// Board Exit: stop any query in flight (it checks the abort flag between requests) and drop the tool.
+function sbPtTeardown(){try{if(sbPtApi)sbPtApi.abort();}catch(e){}sbPtApi=null;}
+// Snip: keep the white-on-color table headers and the red / green / blue text readable under the Snip text-color rule.
+const SB_PT_SNIP_CSS='#sb-root #tab-prodtime [style*="color:#fff"]{color:#fff !important;}#sb-root #tab-prodtime [style*="color:#D13212"]{color:#D13212 !important;}#sb-root #tab-prodtime [style*="color:#067D62"]{color:#067D62 !important;}#sb-root #tab-prodtime [style*="color:#146EB4"]{color:#146EB4 !important;}';
 
 const SB_CSR_OPT={extra:['caseStowReserve']};   // (15.68.17)
 async function fetchAllData(config){
@@ -8233,7 +9236,7 @@ function sbGlossTip(k){const t=SB_GLOSSARY[k];return t?' title="'+t+'"':'';}
 // === HTML ===
 function buildHTML(){return `
 <nav class="topnav"><div class="topnav-left"><span class="logo"><svg width="28" height="28" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><circle cx="50" cy="50" r="46" fill="#333A44" stroke="#4a9eff" stroke-width="4"/><path d="M25 65 L25 40 L50 28 L75 40 L75 65 Z" fill="none" stroke="#E8EAED" stroke-width="3" stroke-linejoin="round"/><line x1="25" y1="65" x2="75" y2="65" stroke="#E8EAED" stroke-width="3"/><rect x="30" y="45" width="16" height="20" fill="none" stroke="#E8EAED" stroke-width="2"/><line x1="30" y1="50" x2="46" y2="50" stroke="#E8EAED" stroke-width="1.5"/><line x1="30" y1="55" x2="46" y2="55" stroke="#E8EAED" stroke-width="1.5"/><line x1="30" y1="60" x2="46" y2="60" stroke="#E8EAED" stroke-width="1.5"/><rect x="54" y="48" width="14" height="17" fill="none" stroke="#E8EAED" stroke-width="2"/><rect x="57" y="52" width="4" height="5" fill="#E8EAED"/><rect x="62" y="55" width="3" height="4" fill="#E8EAED"/></svg></span><h1 class="site-title">FC Sync Board<span style="display:block;font-size:11px;font-weight:800;color:#146EB4;letter-spacing:.3px;margin-top:-1px;">by snodgtyl <span id="sb-ver-badge" style="font-weight:600;color:#888;"><a href="${SB_INSTALL_URL}" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:underline;" title="Click to open the update / install page">v${SB_VERSION}</a></span></span></h1>
-<div class="nav-tabs"><button class="nav-tab active" data-tab="sync">Sync IB-OB</button><button class="nav-tab" data-tab="hourly">Hourly</button><button class="nav-tab" data-tab="faststart">Fast Start</button><button class="nav-tab" data-tab="icqa">ICQA</button><button class="nav-tab" data-tab="vrets">VRETs</button><button class="nav-tab" data-tab="history">History</button><button class="nav-tab" data-tab="eoswash">EOS Wash</button><button class="nav-tab" data-tab="settings">Settings</button></div></div>
+<div class="nav-tabs"><button class="nav-tab active" data-tab="sync">Sync IB-OB</button><button class="nav-tab" data-tab="hourly">Hourly</button><button class="nav-tab" data-tab="faststart">Fast Start</button><button class="nav-tab" data-tab="icqa">ICQA</button><button class="nav-tab" data-tab="vrets">VRETs</button><button class="nav-tab" data-tab="history">History</button>${sbFeatureOn('productiveTime')?'<button class="nav-tab" data-tab="prodtime">Productive Time</button>':''}<button class="nav-tab" data-tab="eoswash">EOS Wash</button><button class="nav-tab" data-tab="settings">Settings</button></div></div>
 <div id="sb-nav-mid"><div id="sb-truck-road" title="SDC Sync Board"><div class="sb-banner"><span class="sb-banner-smile" aria-hidden="true"></span><span class="sb-banner-text">S D C &nbsp;&middot;&nbsp; S Y N C &nbsp;&middot;&nbsp; B O A R D</span><span class="sb-banner-smile" aria-hidden="true"></span></div></div><span id="last-update" class="meta-text">Ready</span></div>
 <div id="sb-truck-road-OLD" style="display:none;" title="Peccy at the beach"><svg class="sb-scene" viewBox="0 0 300 30" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="sbSky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9fd8ff"/><stop offset="1" stop-color="#d8f1ff"/></linearGradient><linearGradient id="sbSea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2bb3c0"/><stop offset="1" stop-color="#1f8fb0"/></linearGradient><linearGradient id="sbSand" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f6e3b4"/><stop offset="1" stop-color="#eccf8c"/></linearGradient></defs><rect x="0" y="0" width="300" height="30" fill="url(#sbSky)"/><g class="sb-sun"><circle cx="252" cy="9" r="6" fill="#FFD34E"/><circle cx="252" cy="9" r="9" fill="#FFD34E" opacity=".25"/></g><g class="sb-cloud" opacity=".9"><ellipse cx="60" cy="7" rx="11" ry="3.4" fill="#fff"/><ellipse cx="70" cy="8" rx="8" ry="3" fill="#fff"/></g><g class="sb-cloud2" opacity=".8"><ellipse cx="150" cy="5" rx="9" ry="3" fill="#fff"/><ellipse cx="158" cy="6" rx="6" ry="2.4" fill="#fff"/></g><rect x="0" y="15" width="300" height="9" fill="url(#sbSea)"/><path class="sb-wave" d="M0 16 q10 2 20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0" fill="none" stroke="#bfeef4" stroke-width="1" opacity=".7"/><rect x="0" y="23" width="300" height="7" fill="url(#sbSand)"/><g transform="translate(214,2)"><rect x="9" y="3" width="2.5" height="18" rx="1.2" fill="#8a5a2b"/><g class="sb-palm"><path d="M10 4 q-11 -3 -17 2 q10 -1 17 1" fill="#2e9b4e"/><path d="M10 4 q11 -3 17 2 q-10 -1 -17 1" fill="#36b05c"/><path d="M10 4 q-5 -9 -13 -9 q7 4 13 10" fill="#2e9b4e"/><path d="M10 4 q5 -9 13 -9 q-7 4 -13 10" fill="#36b05c"/></g><circle cx="7" cy="7" r="1.3" fill="#6b4423"/><circle cx="13" cy="7" r="1.3" fill="#6b4423"/></g><g class="sb-peccy-g" transform="translate(16,6)"><ellipse cx="12" cy="20" rx="11" ry="2" fill="rgba(0,0,0,.12)"/><rect x="2" y="0" width="20" height="20" rx="9" fill="#FF9D14"/><g class="sb-peccy-arm"><rect x="20" y="4" width="4" height="8" rx="2" fill="#FF9D14"/></g><g fill="#1a2733"><rect x="5" y="6" width="6.5" height="3.4" rx="1.4"/><rect x="12.5" y="6" width="6.5" height="3.4" rx="1.4"/><rect x="11" y="7" width="2" height="1.2"/></g><path d="M8 13 Q12 16.5 16 13" fill="none" stroke="#1a2733" stroke-width="1.3" stroke-linecap="round"/></g></svg></div>
 <div class="topnav-right"><select id="site-select" class="select-input"></select><select id="shift-select" class="select-input"><option value="Days">Days</option><option value="Nights">Nights</option></select>
@@ -8623,6 +9626,11 @@ function buildHTML(){return `
 <span style="display:inline-flex;gap:0;"><button id="btn-hist-week-current" class="btn btn-small day-toggle active" style="border-radius:4px 0 0 4px;" title="Sunday to now (default)">Current Week</button><button id="btn-hist-week-prior" class="btn btn-small day-toggle" style="border-radius:0 4px 4px 0;" title="Last week, Sunday to Saturday. Not saved; fetched each time.">Prior Week</button></span>
 <span id="hist-status" class="meta-text"></span></div>
 <div id="hist-content"></div>
+</div></main>
+<main id="tab-prodtime" class="tab-content"><div class="vrets-container">
+<div class="section-header"><h2>Productive Time</h2><span class="meta-text">Nothing is fetched until you click Run Query.</span></div>
+<div id="sb-pt-host"></div>
+<div class="meta-text" style="margin-top:8px;">SDC Productive Time v2.3.2 \u00b7 by dusmoyer \u00b7 embedded in the Sync Board.</div>
 </div></main>
 
 <main id="tab-support" class="tab-content"><div class="support-grid">
@@ -9442,6 +10450,29 @@ function buildCSS2(){return `
 #sb-root.dark-mode #tab-history .sb-hist-live{background:#1b8a4a;color:#fff!important;}
 #sb-root.dark-mode #tab-history .sb-hist-note{color:#aaa!important;}
 #sb-root.sb-density-compact #tab-history .sb-hist-table :is(th,td){padding-top:2px;padding-bottom:2px;}
+/* (15.68.27) PRODUCTIVE TIME tab. The tool styles itself inline (light). Dark mode maps its light surfaces and greys to dark
+   ones with attribute selectors (higher specificity than the board dark rules; red / green / blue text use lighter tints of
+   the same hues). Scoped to #tab-prodtime: nothing leaks to other tabs or EOS Wash. Longhand borders only. */
+#tab-prodtime #sb-pt-host{overflow-x:auto;}
+#sb-root.dark-mode #tab-prodtime [style*="background:#fff;"],#sb-root.dark-mode #tab-prodtime [style*="background:#f6f7f9"],#sb-root.dark-mode #tab-prodtime [style*="background:#f8f9fb"]{background:#1b3350!important;color:#e0e0e0!important;}
+#sb-root.dark-mode #tab-prodtime [style*="background:#f0f0f0"]{background:#22406a!important;}
+#sb-root.dark-mode #tab-prodtime [style*="background:#eef3f8"]{background:#23456f!important;}
+#sb-root.dark-mode #tab-prodtime [style*="background:#fdecea"]{background:#4a2630!important;}
+#sb-root.dark-mode #tab-prodtime [style*="background:#fff3e0"]{background:#4a3a1f!important;}
+#sb-root.dark-mode #tab-prodtime .sbpt-card{background:#12294d!important;color:#e0e0e0!important;border-top-color:#2a4668!important;border-right-color:#2a4668!important;border-bottom-color:#2a4668!important;border-left-color:#2a4668!important;}
+#sb-root.dark-mode #tab-prodtime :is([style*="color:#444"],[style*="color:#555"],[style*="color:#16191f"]){color:#e0e0e0!important;}
+#sb-root.dark-mode #tab-prodtime [style*="color:#232F3E"]{color:#e3f2fd!important;}
+#sb-root.dark-mode #tab-prodtime :is([style*="color:#666"],[style*="color:#777"],[style*="color:#888"],[style*="color:#6B7684"]){color:#b0bec5!important;}
+#sb-root.dark-mode #tab-prodtime [style*="color:#aaa"]{color:#90a4ae!important;}
+#sb-root.dark-mode #tab-prodtime [style*="color:#D13212"]{color:#ff8a75!important;}
+#sb-root.dark-mode #tab-prodtime [style*="color:#067D62"]{color:#3fd1a8!important;}
+#sb-root.dark-mode #tab-prodtime [style*="color:#146EB4"]{color:#64b5f6!important;}
+#sb-root.dark-mode #tab-prodtime :is(input,select){background:#0f1c33!important;color:#e0e0e0!important;border-top-color:#4a6a96!important;border-right-color:#4a6a96!important;border-bottom-color:#4a6a96!important;border-left-color:#4a6a96!important;}
+#sb-root.dark-mode #tab-prodtime [style*="solid #eee"]{border-bottom-color:#33506f!important;}
+#sb-root.dark-mode #tab-prodtime :is([style*="solid #ccc"],[style*="solid #e3e3e3"]):not(input):not(select){border-top-color:#33506f!important;border-right-color:#33506f!important;border-bottom-color:#33506f!important;border-left-color:#33506f!important;}
+#sb-root.dark-mode #tab-prodtime [style*="solid #e3e6ea"]{border-top-color:#33506f!important;border-right-color:#33506f!important;border-bottom-color:#33506f!important;}
+#sb-root.dark-mode #tab-prodtime [style*="solid #c9cdd3"]{border-left-color:#5a7a9f!important;}
+#sb-root.dark-mode #tab-prodtime button[style*="background:#232F3E"]{outline:1px solid #64b5f6;}
 /* (15.68.22) History Days / Nights: column tints (background only) and header icons. The in-progress column keeps
    its inset green shadow on top of the tint; Week to Date keeps its own blue background and left border. */
 #tab-history .sb-hist-table :is(th,td).sb-hist-d{background:rgba(255,183,77,.10);}
@@ -14268,6 +15299,7 @@ function launch(){
 
 function exitBoard(){
     sbQolTeardown();   // (15.68.0) QOL: clear QoL timers, close overlays
+    sbPtTeardown();   // (15.68.27) stop a running Productive Time query
     document.body.innerHTML=originalBody;
     boardActive=false;
     // Drop any stale #sb-launch that may have been baked into originalBody (older sessions), so
@@ -14457,6 +15489,7 @@ document.getElementById('btn-hist-week-prior')?.addEventListener('click',()=>sbH
         }
         // (15.68.11) History tab: NO auto-fetch. The user clicks "Fetch History"; prompt in the empty area.
         if(tab.dataset.tab==='history')sbHistPrompt();
+        if(tab.dataset.tab==='prodtime')sbPtMount();   // (15.68.27) lazy: first open only, no query until Run Query
         // Prime the Fast Start tab controls the first time it's opened (no auto-fetch:
         // Fast Start is a heavy, on-demand query, so the user clicks Run themselves).
         if(tab.dataset.tab==='faststart'){
@@ -14595,9 +15628,9 @@ function doSnip(){
     const isDark=root.classList.contains('dark-mode');
     const style=document.createElement('style');style.id='snip-fix';
     if(isDark){
-        style.textContent='#sb-root,#sb-root *{color:#e0e0e0 !important;}#sb-root .metrics-table td[style*="background"]{color:#fff !important;}#sb-root .metrics-table td[style*="rgba(220,38,38"],#sb-root .metrics-table td[style*="rgba(244,67,54"],#sb-root .metrics-table td[style*="rgba(198,40,40"]{background:#b71c1c !important;}#sb-root .metrics-table td[style*="rgba(52,211,153"],#sb-root .metrics-table td[style*="rgba(46,204,113"]{background:rgba(46,204,113,0.45) !important;}#sb-root span[style*="background"]{color:#000 !important;}#sb-root span[style*="background"] *{color:#000 !important;}#sb-root span[style*="background"] span{color:#000 !important;}#sb-root .pct-good{color:#69f0ae !important;}#sb-root .pct-warn{color:#ffd740 !important;}#sb-root .pct-bad{color:#ff5252 !important;}#sb-root .sb-icqa-good{color:#69f0ae !important;}#sb-root .sb-icqa-bad{color:#ff8a80 !important;}#sb-root .row-fast td{color:#ffab40 !important;}#sb-root .row-rate td{color:#ffab40 !important;}#sb-root .goal-title{color:#ccc !important;}#sb-root .goal-stats{color:#e0e0e0 !important;}#sb-root .goal-stats strong{color:#fff !important;}#sb-root .fclm-timestamp{color:#aaa !important;}#sb-root .meta-text{color:#aaa !important;}#sb-root .target-input{color:#ffd740 !important;padding:4px 6px !important;font-size:13px !important;line-height:1.3 !important;}#sb-root .table-input{color:#ffd740 !important;}#sb-root .panel-title{color:#e0e0e0 !important;}#sb-root .tg-compact h4{color:#64b5f6 !important;}#sb-root .tg-compact:last-child h4{color:#69f0ae !important;}#sb-root .fixed-target{color:#69f0ae !important;}#sb-root .row-hc td{color:#aaa !important;}#sb-root .section-header h2{color:#e0e0e0 !important;}#sb-root .metrics-table .bold{color:#e0e0e0 !important;}#sb-root .nav-tab{color:#aaa !important;}#sb-root .nav-tab.active{color:#fff !important;}#sb-root .target-table td{padding:4px 6px !important;line-height:1.4 !important;color:#e0e0e0 !important;}#sb-root .topnav{background:#16213e !important;}#sb-root .metrics-section,#sb-root .goal-card,#sb-root .site-cplh-panel,#sb-root .targets-panel,#sb-root .chart-card{background:#0f3460 !important;border-top-color:#444 !important;border-right-color:#444 !important;border-bottom-color:#444 !important;}#sb-root .metrics-section.ib-section{border-left:4px solid #1565c0 !important;}#sb-root .metrics-section.ob-section{border-left:4px solid #e65100 !important;}#sb-root .metrics-section.sort-section{border-left:4px solid #000 !important;}#sb-root .metrics-section.actions-section{border-left:6px solid #146EB4 !important;}#sb-root *{animation:none !important;}#sb-root .metrics-section,#sb-root .sync-right,#sb-root .sync-right>*,#sb-root .sync-right *{opacity:1 !important;transform:none !important;}#sb-root .sync-right{position:static !important;max-height:none !important;overflow:visible !important;top:auto !important;}.sb-nosnip{display:none!important}#sb-root .sb-hr-now td,#sb-root .sb-hr-now-col{box-shadow:none!important}#sb-root .topnav :focus-visible,#sb-root :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) :focus-visible{outline:none!important}#sb-root tbody tr:hover td{box-shadow:none!important}#sb-root .fs-detail-table th{position:static!important}#sb-root *{font-variant-numeric:normal!important}';
+        style.textContent=SB_PT_SNIP_CSS+'#sb-root,#sb-root *{color:#e0e0e0 !important;}#sb-root .metrics-table td[style*="background"]{color:#fff !important;}#sb-root .metrics-table td[style*="rgba(220,38,38"],#sb-root .metrics-table td[style*="rgba(244,67,54"],#sb-root .metrics-table td[style*="rgba(198,40,40"]{background:#b71c1c !important;}#sb-root .metrics-table td[style*="rgba(52,211,153"],#sb-root .metrics-table td[style*="rgba(46,204,113"]{background:rgba(46,204,113,0.45) !important;}#sb-root span[style*="background"]{color:#000 !important;}#sb-root span[style*="background"] *{color:#000 !important;}#sb-root span[style*="background"] span{color:#000 !important;}#sb-root .pct-good{color:#69f0ae !important;}#sb-root .pct-warn{color:#ffd740 !important;}#sb-root .pct-bad{color:#ff5252 !important;}#sb-root .sb-icqa-good{color:#69f0ae !important;}#sb-root .sb-icqa-bad{color:#ff8a80 !important;}#sb-root .row-fast td{color:#ffab40 !important;}#sb-root .row-rate td{color:#ffab40 !important;}#sb-root .goal-title{color:#ccc !important;}#sb-root .goal-stats{color:#e0e0e0 !important;}#sb-root .goal-stats strong{color:#fff !important;}#sb-root .fclm-timestamp{color:#aaa !important;}#sb-root .meta-text{color:#aaa !important;}#sb-root .target-input{color:#ffd740 !important;padding:4px 6px !important;font-size:13px !important;line-height:1.3 !important;}#sb-root .table-input{color:#ffd740 !important;}#sb-root .panel-title{color:#e0e0e0 !important;}#sb-root .tg-compact h4{color:#64b5f6 !important;}#sb-root .tg-compact:last-child h4{color:#69f0ae !important;}#sb-root .fixed-target{color:#69f0ae !important;}#sb-root .row-hc td{color:#aaa !important;}#sb-root .section-header h2{color:#e0e0e0 !important;}#sb-root .metrics-table .bold{color:#e0e0e0 !important;}#sb-root .nav-tab{color:#aaa !important;}#sb-root .nav-tab.active{color:#fff !important;}#sb-root .target-table td{padding:4px 6px !important;line-height:1.4 !important;color:#e0e0e0 !important;}#sb-root .topnav{background:#16213e !important;}#sb-root .metrics-section,#sb-root .goal-card,#sb-root .site-cplh-panel,#sb-root .targets-panel,#sb-root .chart-card{background:#0f3460 !important;border-top-color:#444 !important;border-right-color:#444 !important;border-bottom-color:#444 !important;}#sb-root .metrics-section.ib-section{border-left:4px solid #1565c0 !important;}#sb-root .metrics-section.ob-section{border-left:4px solid #e65100 !important;}#sb-root .metrics-section.sort-section{border-left:4px solid #000 !important;}#sb-root .metrics-section.actions-section{border-left:6px solid #146EB4 !important;}#sb-root *{animation:none !important;}#sb-root .metrics-section,#sb-root .sync-right,#sb-root .sync-right>*,#sb-root .sync-right *{opacity:1 !important;transform:none !important;}#sb-root .sync-right{position:static !important;max-height:none !important;overflow:visible !important;top:auto !important;}.sb-nosnip{display:none!important}#sb-root .sb-hr-now td,#sb-root .sb-hr-now-col{box-shadow:none!important}#sb-root .topnav :focus-visible,#sb-root :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) :focus-visible{outline:none!important}#sb-root tbody tr:hover td{box-shadow:none!important}#sb-root .fs-detail-table th{position:static!important}#sb-root *{font-variant-numeric:normal!important}';
     } else {
-        style.textContent='#sb-root,#sb-root *{color:#000 !important;}#sb-root .pct-good{color:#2e7d32 !important;}#sb-root .pct-warn{color:#e65100 !important;}#sb-root .pct-bad{color:#c62828 !important;}#sb-root .sb-icqa-good{color:#2e7d32 !important;}#sb-root .sb-icqa-bad{color:#c62828 !important;}#sb-root .row-fast td{color:#e65100 !important;}#sb-root .goal-title{color:#333 !important;}#sb-root .goal-stats{color:#333 !important;}#sb-root .goal-stats strong{color:#000 !important;}#sb-root .fclm-timestamp{color:#333 !important;}#sb-root .meta-text{color:#333 !important;}#sb-root .target-input{color:#000 !important;padding:4px 6px !important;font-size:13px !important;line-height:1.3 !important;}#sb-root .table-input{color:#000 !important;}#sb-root .panel-title{color:#333 !important;}#sb-root .tg-compact h4{color:#1565c0 !important;}#sb-root .tg-compact:last-child h4{color:#2e7d32 !important;}#sb-root .fixed-target{color:#2e7d32 !important;}#sb-root .row-hc td{color:#666 !important;}#sb-root .section-header h2{color:#000 !important;}#sb-root .metrics-table .bold{color:#000 !important;}#sb-root .nav-tab{color:#333 !important;}#sb-root .nav-tab.active{color:#fff !important;}#sb-root .target-table td{padding:4px 6px !important;line-height:1.4 !important;}#sb-root *{animation:none !important;}#sb-root .metrics-section,#sb-root .sync-right,#sb-root .sync-right>*,#sb-root .sync-right *{opacity:1 !important;transform:none !important;}#sb-root .sync-right{position:static !important;max-height:none !important;overflow:visible !important;top:auto !important;}.sb-nosnip{display:none!important}#sb-root .sb-hr-now td,#sb-root .sb-hr-now-col{box-shadow:none!important}#sb-root .topnav :focus-visible,#sb-root :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) :focus-visible{outline:none!important}#sb-root tbody tr:hover td{box-shadow:none!important}#sb-root .fs-detail-table th{position:static!important}#sb-root *{font-variant-numeric:normal!important}';
+        style.textContent=SB_PT_SNIP_CSS+'#sb-root,#sb-root *{color:#000 !important;}#sb-root .pct-good{color:#2e7d32 !important;}#sb-root .pct-warn{color:#e65100 !important;}#sb-root .pct-bad{color:#c62828 !important;}#sb-root .sb-icqa-good{color:#2e7d32 !important;}#sb-root .sb-icqa-bad{color:#c62828 !important;}#sb-root .row-fast td{color:#e65100 !important;}#sb-root .goal-title{color:#333 !important;}#sb-root .goal-stats{color:#333 !important;}#sb-root .goal-stats strong{color:#000 !important;}#sb-root .fclm-timestamp{color:#333 !important;}#sb-root .meta-text{color:#333 !important;}#sb-root .target-input{color:#000 !important;padding:4px 6px !important;font-size:13px !important;line-height:1.3 !important;}#sb-root .table-input{color:#000 !important;}#sb-root .panel-title{color:#333 !important;}#sb-root .tg-compact h4{color:#1565c0 !important;}#sb-root .tg-compact:last-child h4{color:#2e7d32 !important;}#sb-root .fixed-target{color:#2e7d32 !important;}#sb-root .row-hc td{color:#666 !important;}#sb-root .section-header h2{color:#000 !important;}#sb-root .metrics-table .bold{color:#000 !important;}#sb-root .nav-tab{color:#333 !important;}#sb-root .nav-tab.active{color:#fff !important;}#sb-root .target-table td{padding:4px 6px !important;line-height:1.4 !important;}#sb-root *{animation:none !important;}#sb-root .metrics-section,#sb-root .sync-right,#sb-root .sync-right>*,#sb-root .sync-right *{opacity:1 !important;transform:none !important;}#sb-root .sync-right{position:static !important;max-height:none !important;overflow:visible !important;top:auto !important;}.sb-nosnip{display:none!important}#sb-root .sb-hr-now td,#sb-root .sb-hr-now-col{box-shadow:none!important}#sb-root .topnav :focus-visible,#sb-root :is(#tab-sync,#tab-hourly,#tab-faststart,#tab-icqa,#tab-vrets,#tab-support,#tab-settings,#tab-history) :focus-visible{outline:none!important}#sb-root tbody tr:hover td{box-shadow:none!important}#sb-root .fs-detail-table th{position:static!important}#sb-root *{font-variant-numeric:normal!important}';
     }
     document.head.appendChild(style);
     // (15.53.1 / 15.53.2) Textareas / inputs / selects are flattened to plain text in the html2canvas CLONE
