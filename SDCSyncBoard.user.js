@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDC Sync Board
 // @namespace    https://fclm-portal.amazon.com
-// @version      15.68.28
+// @version      15.68.37
 // @description  Full shift sync board dashboard on FCLM - IB/OB/Sort metrics, CPLH, Support Teams
 // @author       snodgtyl
 // @updateURL    https://raw.githubusercontent.com/Snodgtyl/Tampermonkey-scripts/main/SDCSyncBoard.user.js
@@ -107,6 +107,8 @@ function dbg(...args){if(SB_DEBUG)console.log(...args);}
 
 // (15.68.28) P3 STARTS 30 MINUTES AFTER P2 ENDS at every site (that break is not tracked), so the period gap after P2 is a
 // real 30-minute break like the P1-P2 gap. P3 end, P1, P2 and full are unchanged. Saved Settings overrides still win.
+// (15.68.32) AVP8 DAYS ONLY: P2 starts 11:00 (AAs clock out 10:30-11:00, paid break 14:00-14:30), so both gaps are 30 minutes.
+// Other sites still start P2 at 10:31 (1-minute gap); left for the owner to decide.
 const SITE_SCHEDULES = {
     KRB3: { days:{full:{sh:5,sm:45,eh:17,em:30},p1:{sh:6,sm:15,eh:9,em:45},p2:{sh:10,sm:15,eh:13,em:15},p3:{sh:13,sm:45,eh:16,em:45}}, nights:{full:{sh:17,sm:45,eh:5,em:30},p1:{sh:18,sm:15,eh:21,em:45},p2:{sh:22,sm:15,eh:1,em:15},p3:{sh:1,sm:45,eh:4,em:45}} },
     KRB1: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:18,sm:0,eh:5,em:45},p1:{sh:18,sm:30,eh:22,em:0},p2:{sh:22,sm:1,eh:1,em:30},p3:{sh:2,sm:0,eh:5,em:0}} },
@@ -114,7 +116,7 @@ const SITE_SCHEDULES = {
     KRB4: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:18,sm:0,eh:5,em:45},p1:{sh:18,sm:30,eh:22,em:0},p2:{sh:22,sm:1,eh:1,em:30},p3:{sh:2,sm:0,eh:5,em:0}} },
     KRB6: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:18,sm:30,eh:6,em:15},p1:{sh:19,sm:0,eh:22,em:30},p2:{sh:22,sm:31,eh:2,em:0},p3:{sh:2,sm:30,eh:5,em:30}} },
     ATL7: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:17,sm:30,eh:5,em:15},p1:{sh:18,sm:0,eh:21,em:30},p2:{sh:21,sm:31,eh:1,em:0},p3:{sh:1,sm:30,eh:4,em:30}} },
-    AVP8: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:18,sm:30,eh:6,em:15},p1:{sh:19,sm:0,eh:22,em:30},p2:{sh:22,sm:31,eh:2,em:0},p3:{sh:2,sm:30,eh:5,em:30}} },
+    AVP8: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:11,sm:0,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:18,sm:30,eh:6,em:15},p1:{sh:19,sm:0,eh:22,em:30},p2:{sh:22,sm:31,eh:2,em:0},p3:{sh:2,sm:30,eh:5,em:30}} },
     HGR5: { days:{full:{sh:5,sm:0,eh:16,em:30},p1:{sh:5,sm:30,eh:9,em:0},p2:{sh:9,sm:1,eh:12,em:30},p3:{sh:13,sm:0,eh:15,em:45}}, nights:{full:{sh:16,sm:0,eh:5,em:45},p1:{sh:16,sm:30,eh:20,em:0},p2:{sh:20,sm:1,eh:23,em:30},p3:{sh:0,sm:0,eh:5,em:0}} },
     QXX6: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:18,sm:30,eh:6,em:15},p1:{sh:19,sm:0,eh:22,em:30},p2:{sh:22,sm:31,eh:2,em:0},p3:{sh:2,sm:30,eh:5,em:30}} },
     SAV7: { days:{full:{sh:6,sm:30,eh:18,em:15},p1:{sh:7,sm:0,eh:10,em:30},p2:{sh:10,sm:31,eh:14,em:0},p3:{sh:14,sm:30,eh:17,em:30}}, nights:{full:{sh:18,sm:30,eh:6,em:15},p1:{sh:19,sm:0,eh:22,em:30},p2:{sh:22,sm:31,eh:2,em:0},p3:{sh:2,sm:30,eh:5,em:30}} },
@@ -260,7 +262,8 @@ const PROCESS_IDS = { stow:'1003035', palletStow:'1003041', pick:'1003065', sort
     // OB NTP (Pack & Ship area, processId 1002991): actual-only metric, no plan. We read ItemPacked
     // Jobs (tfoot idx1) + ItemShipped Jobs (tfoot idx7) + Total Paid Hours (idx0). Combined jobs
     // (packed+shipped) feed the Site CPLH volume numerator. Sites without this report -> 0 (hidden).
-    obNtp:'1002991',
+    obNtp:'1002991',   // Pack Multis
+    obNtpS:'1002993',   // (15.68.29) Pack Singles (same report layout)
     // TO (Transfer Out) loaded volume was split into two separate reports (line-item / process-id
     // changes). Fluid-load totes+cases now live under "TO Fluid Load" (toFluidLoad); pallet-loaded
     // cases live under "Transfer Out Dock" (toDock). loadedUnits = fluid-load jobs + dock pallet cases.
@@ -341,7 +344,10 @@ const FASTSTART_LOG_KEY='syncboard_fastStartLog_v1';
 // as the SOS / Fast Start posts (no Google, no third-party storage — Amazon-friendly). The URL is
 // baked in as the DEFAULT so tracking runs for every user with no Settings step; a Settings field
 // remains an optional per-browser override. Blank = tracking disabled. ---
-const SB_VERSION='15.68.28';   // keep in sync with the @version header; recorded on each usage ping
+const SB_VERSION='15.68.37';   // keep in sync with the @version header; recorded on each usage ping
+// (15.68.30) TO Fluid Load Rate (JPH) cap: a rate above this is a nonsense value (new KRB3 process) and shows as a dash; never used for planner math.
+const SB_FLOAD_RATE_MAX=1500;
+function sbFloadRateOk(v){return typeof v==='number'&&isFinite(v)&&v>0&&v<=SB_FLOAD_RATE_MAX;}
 const METRICS_URL_KEY='syncboard_metrics_url';
 // Usage Slack webhook, lightly obfuscated (base64 of the trigger path, reassembled at runtime) so
 // it isn't a plainly-greppable URL in the shared file — NOT security, just out of plain sight.
@@ -1271,18 +1277,36 @@ function parsePalletizeTote(html){
     if(jobs>0)dbg('[SB-PalletizeTote] jobs='+jobs+' hrs='+paidHours+' hc='+headcount);
     return{jobs,directHours:paidHours,headcount};
 }
-// OB NTP (Pack & Ship, processId 1002991). Actual-only. The report's tfoot grand-total has two
-// groups (ItemPacked, ItemShipped). From the sample: [paidHours, packedJobs, packedJPH, ...EACH/
-// Package..., shippedJobs, shippedJPH, ...]. ItemPacked Jobs = idx1, ItemShipped Jobs = idx7,
-// Total Paid Hours = idx0. We surface packed, shipped, combined (packed+shipped), hours, and a
-// blended rate (combined/hours). 0/absent on sites without the report.
+// OB NTP (Pack & Ship): Pack Multis (1002991) and Pack Singles (1002993) share one layout. Actual-only. Two functions:
+// "Scan Verify Large" (ItemPacked group) and "Scan Packages" (ItemShipped group). We take each function's JOBS from its Total
+// row, by HEADER on the table grid (sbFnReadRow: row/column spans, blank cells kept), never by position and never EACH or
+// package units (15.68.29: the old positional read of the flattened cells took EACH units as jobs and the Jobs count as
+// hours, e.g. 134 packed and 35.00 hours for 35 jobs). packed = Scan Verify Large jobs, shipped = Scan Packages jobs.
+// A function missing from a loaded report = 0. Paid hours are blank in these reports: 0 here, shown as a dash by the UI
+// (they are read from the grand total row only if the report really has them). Cross-checked with the grand total jobs.
+function sbObNtpFnJobs(doc,nameRe,groupRe){
+    const row=sbFnBlockTotalRow(doc,nameRe);if(!row)return null;
+    const r=sbFnReadRow(row);let idx=-1;
+    r.labels.forEach((lab,i)=>{if(idx<0&&sbFnColRole(lab)==='jobs'&&groupRe.test(lab))idx=i;});
+    if(idx<0)r.labels.forEach((lab,i)=>{if(idx<0&&sbFnColRole(lab)==='jobs')idx=i;});
+    if(idx<0){console.warn('[SB-OBNTP] no Jobs column found for '+nameRe+' (labels='+JSON.stringify(r.labels)+')');return 0;}
+    const v=r.nums[idx];return isNaN(v)?0:Math.round(v);
+}
 function parseObNtp(html){
-    const {nums,headcount}=fnRollupTotalNums(html);
-    const hours=nums.length>=1?nums[0]:0;
-    const packed=nums.length>=2?Math.round(nums[1]):0;
-    const shipped=nums.length>=8?Math.round(nums[7]):0;
+    const {doc,tr,headcount}=fnRollupTotalNums(html);
+    const PK=/ITEM\s*PACKED/,SH=/ITEM\s*SHIPPED/;
+    const sv=sbObNtpFnJobs(doc,/scan\s*verify\s*large/i,PK),sp=sbObNtpFnJobs(doc,/scan\s*packages/i,SH);
+    let packed=sv||0,shipped=sp||0,hours=0;
+    if(tr){
+        const g=sbFnReadRow(tr),pick=(re)=>{let i=-1;g.labels.forEach((lab,k)=>{if(i<0&&sbFnColRole(lab)==='jobs'&&re.test(lab))i=k;});return i<0||isNaN(g.nums[i])?null:Math.round(g.nums[i]);};
+        const gp=pick(PK),gs=pick(SH);
+        if(gp!=null&&gp!==packed)console.warn('[SB-OBNTP] Scan Verify Large jobs '+packed+' differ from the report grand total ItemPacked jobs '+gp);
+        if(gs!=null&&gs!==shipped)console.warn('[SB-OBNTP] Scan Packages jobs '+shipped+' differ from the report grand total ItemShipped jobs '+gs);
+        if(sv==null&&sp==null){if(gp!=null)packed=gp;if(gs!=null)shipped=gs;}   // no per-function table: the grand total jobs by header
+        hours=g.roles.hours!=null?+g.roles.hours||0:0;
+    }
     const combined=packed+shipped;
-    if(combined>0||hours>0)dbg('[SB-OBNTP] packed='+packed+' shipped='+shipped+' combined='+combined+' hrs='+hours+' hc='+headcount);
+    if(combined>0||hours>0)dbg('[SB-OBNTP] packed(Scan Verify Large)='+packed+' shipped(Scan Packages)='+shipped+' combined='+combined+' hrs='+hours+' hc='+headcount);
     return{packed,shipped,combined,directHours:hours,rate:hours>0?combined/hours:0,headcount};
 }
 // "Transfer Out Dock" report (processId 1003022). Pallet-loaded cases for TO loaded volume.
@@ -1647,6 +1671,8 @@ async function fetchPeriod(site,startDate,sched,opt){
     urls.palletizeTote=buildFnUrl(site,PROCESS_IDS.palletizeTote,sDate,sh,sm,eDate,eh,em);
     // OB NTP (Pack & Ship) report. Parsed by parseObNtp below.
     urls.obNtp=buildFnUrl(site,PROCESS_IDS.obNtp,sDate,sh,sm,eDate,eh,em);
+    // (15.68.29) Pack Singles, one more report per window (same layout). Hourly passes noObNtpS (it does not use Pack & Ship).
+    if(!(opt&&opt.noObNtpS))urls.obNtpS=buildFnUrl(site,PROCESS_IDS.obNtpS,sDate,sh,sm,eDate,eh,em);
     // (15.68.11) History tab: opt.only = report keys to fetch (e.g. ['ppr','stow','palletStow']); opt.fail collects failed keys.
     // (15.68.16) History ICQA: the ICQA Function Rollup over this window (the report fetchIcqaDC reads for the
     // shift), only when asked for, so Get Data and every other caller fetch exactly what they did before.
@@ -1664,11 +1690,19 @@ async function fetchPeriod(site,startDate,sched,opt){
     const res={};
     // Dispatch each report to its parser. PPR uses parsePPR; the split TO reports use their own
     // parsers; everything else (incl. each sort_* path) uses the generic fn-rollup parser.
-    const parseFor=(k,h)=>{if(k==='ppr')return parsePPR(h);if(k==='toFluidLoad')return parseToFluidLoad(h);if(k==='toDock')return parseToDock(h);if(k==='palletizeTote')return parsePalletizeTote(h);if(k==='obNtp')return parseObNtp(h);if(k==='icqa')return calcDCPercent(h);if(k==='caseStowReserve')return parseCaseStowReserve(h);if(k==='adminHr')return parseAdminHrHours(h);if(k==='tld')return parseTldHours(h);if(TRR[k]!==undefined)return{train:sbFnAllFunctionHours(h)};
+    const parseFor=(k,h)=>{if(k==='ppr')return parsePPR(h);if(k==='toFluidLoad')return parseToFluidLoad(h);if(k==='toDock')return parseToDock(h);if(k==='palletizeTote')return parsePalletizeTote(h);if(k==='obNtp'||k==='obNtpS')return parseObNtp(h);if(k==='icqa')return calcDCPercent(h);if(k==='caseStowReserve')return parseCaseStowReserve(h);if(k==='adminHr')return parseAdminHrHours(h);if(k==='tld')return parseTldHours(h);if(TRR[k]!==undefined)return{train:sbFnAllFunctionHours(h)};
         if(k==='sort_rcSortSupport'){const base=parseFnRollup(h);base.totes=parseToteWrangled(h);return base;}
         return parseFnRollup(h);};
-    const emptyFor=(k)=>{if(k==='caseStowReserve')return{jobs:null};if(k==='icqa')return{dcHours:0,totalHours:0,pct:0};if(k==='ppr')return{ibPlannedHrs:0,ibActualHrs:0,obPlannedHrs:0,obActualHrs:0,daTransferHrs:0,daTransferPlan:0,caseStowReserveHrs:0,throughputVol:0,throughputHrs:0,totHrs:0};if(k==='toFluidLoad')return{jobs:0,caseUnits:0,eachUnits:0,jph:0,fluidToteUnits:0,directHours:0,headcount:0};if(k==='toDock')return{caseUnits:0,palletUnits:0,jobs:0,directHours:0,headcount:0};if(k==='palletizeTote')return{jobs:0,directHours:0,headcount:0};if(k==='obNtp')return{packed:0,shipped:0,combined:0,directHours:0,rate:0,headcount:0};return{totalUnits:0,directHours:0,rate:0,headcount:0};};
+    const emptyFor=(k)=>{if(k==='caseStowReserve')return{jobs:null};if(k==='icqa')return{dcHours:0,totalHours:0,pct:0};if(k==='ppr')return{ibPlannedHrs:0,ibActualHrs:0,obPlannedHrs:0,obActualHrs:0,daTransferHrs:0,daTransferPlan:0,caseStowReserveHrs:0,throughputVol:0,throughputHrs:0,totHrs:0};if(k==='toFluidLoad')return{jobs:0,caseUnits:0,eachUnits:0,jph:0,fluidToteUnits:0,directHours:0,headcount:0};if(k==='toDock')return{caseUnits:0,palletUnits:0,jobs:0,directHours:0,headcount:0};if(k==='palletizeTote')return{jobs:0,directHours:0,headcount:0};if(k==='obNtp'||k==='obNtpS')return{packed:0,shipped:0,combined:0,directHours:0,rate:0,headcount:0};return{totalUnits:0,directHours:0,rate:0,headcount:0};};
     await Promise.all(Object.entries(urls).map(async([k,u])=>{try{const h=await (opt&&opt.get?opt.get(k,u):fetchHTML(u));res[k]=parseFor(k,h);if(opt&&Array.isArray(opt.trainOf)&&opt.trainOf.indexOf(k)!==-1){try{res[k].train=sbFnAllFunctionHours(h);}catch(te){}}if(opt&&Array.isArray(opt.lcRows)&&opt.lcRows.indexOf(k)!==-1){try{res[k].lcRows=sbParseFnAssocRows(h);}catch(pe){res[k].lcRows=null;}}}catch(e){console.warn('[SB]',k,e.message);res[k]=emptyFor(k);if(opt&&opt.fail)opt.fail.push(k);if(opt&&opt.failInfo){const pid=(/processId=(\d+)/.exec(u)||[])[1]||(/processPathRollup/.test(u)?'PPR':'?'),why=(e&&e.message)||String(e);opt.failInfo.push({k,pid,reason:why,tag:opt.tag||''});console.warn('[SB-HIST] report failed: shift='+(opt.tag||'')+' report='+k+' processId='+pid+' reason='+why);}}}));
+    // (15.68.29) Pack Multis + Pack Singles -> one res.obNtp. A failed one counts as zeros (its failure is in opt.fail) and does
+    // not break the other. packed / shipped / combined / hours / headcount are the sums every consumer already reads.
+    if(res.obNtpS){
+        const M=res.obNtp||{},S=res.obNtpS||{};
+        const h=(M.directHours||0)+(S.directHours||0),cmb=(M.packed||0)+(M.shipped||0)+(S.packed||0)+(S.shipped||0);
+        res.obNtp={mPacked:M.packed||0,mShipped:M.shipped||0,sPacked:S.packed||0,sShipped:S.shipped||0,packed:(M.packed||0)+(S.packed||0),shipped:(M.shipped||0)+(S.shipped||0),
+            combined:cmb,directHours:h,rate:h>0?cmb/h:0,headcount:(M.headcount||0)+(S.headcount||0)};
+    }
     res.sort=aggregateSort(res);
     return res;
 }
@@ -1711,7 +1745,7 @@ async function fetchPeriod(site,startDate,sched,opt){
 // load removes sb_hist_v1_ entries dated before this week's Sunday; no other key is touched.
 const SB_HIST_PREFIX='sb_hist_v1_';
 const SB_HIST_REPORTS=['ppr','stow','palletStow','pick','obDock','toFluidLoad','toDock','palletizeTote','icqa','caseStowReserve','adminHr','tld'];   // (15.68.18) + HOURS reports   // (15.68.12) + DA | NTP; (15.68.16) + ICQA Function Rollup (DC%); (15.68.17) + Case Stow to Reserve
-const SB_HIST_SITE_REPORTS=['ppr','stow','palletStow','toFluidLoad','toDock','obDock','palletizeTote','obNtp'];   // (15.68.13) what sbSiteThroughput reads
+const SB_HIST_SITE_REPORTS=['ppr','stow','palletStow','toFluidLoad','toDock','obDock','palletizeTote','obNtp','obNtpS'];   // (15.68.29) + Pack Singles   // (15.68.13) what sbSiteThroughput reads
 const SB_HIST_CONCURRENCY=2;   // shifts in flight at once; x(12 + up to 5 training shift + 8 Site CPLH window) reports = at most 50 FCLM requests
 let sbHistGen=0,sbHistBusy=false;
 // (15.68.13) 'current' (Sunday to now, the default) or 'prior' (the full previous Sun..Sat week). Memory only.
@@ -1863,7 +1897,7 @@ function sbHistSetWeek(w){
 const SB_HIST_NET_MAX=16;   // History FCLM requests in flight at once (was up to ~50 with 2 shifts x ~25 reports)
 const SB_HIST_RETRY_MS=[800,2000];
 const SB_HIST_REQ_TIMEOUT=45000;
-const SB_HIST_CORE_KEYS=['ppr','stow','palletStow','pick','obDock','toFluidLoad','toDock','palletizeTote','icqa','obNtp'];
+const SB_HIST_CORE_KEYS=['ppr','stow','palletStow','pick','obDock','toFluidLoad','toDock','palletizeTote','icqa','obNtp','obNtpS'];
 let sbHistNetActive=0;
 const sbHistNetQ=[[],[]];   // [core waiters, optional waiters]
 function sbHistNetSlot(pri){if(sbHistNetActive<SB_HIST_NET_MAX){sbHistNetActive++;return Promise.resolve();}return new Promise(r=>sbHistNetQ[pri?1:0].push(r));}
@@ -1886,7 +1920,7 @@ function sbHistFailedIn(r,keys,site){if(!r)return false;const k=r.failKeys;if(!A
 // Report key -> the group name shown in the status line.
 function sbHistFailGroup(f){
     if(!f)return'';if(f.k==='all')return'all reports';if(/Site window/.test(f.tag||''))return'Site';if(f.k==='adapt')return'LC levels';
-    const G={ppr:'PPR (Inbound/DA/ICQA/Onboarding)',stow:'Inbound',palletStow:'Inbound',pick:'DA',obDock:'DA',toFluidLoad:'DA',toDock:'DA',palletizeTote:'DA',icqa:'ICQA',caseStowReserve:'Case Stow to Reserve',adminHr:'HOURS',tld:'HOURS'};
+    const G={ppr:'PPR (Inbound/DA/ICQA/Onboarding)',stow:'Inbound',palletStow:'Inbound',pick:'DA',obDock:'DA',toFluidLoad:'DA',toDock:'DA',palletizeTote:'DA',icqa:'ICQA',caseStowReserve:'Case Stow to Reserve',adminHr:'HOURS',tld:'HOURS',obNtp:'Pack & Ship',obNtpS:'Pack & Ship'};
     return G[f.k]||((typeof SB_TRAIN_REPORTS==='object'&&f.k in SB_TRAIN_REPORTS)?'Training':f.k);
 }
 // list = [{label, info:[{k,pid,reason,tag}]}] -> {text (status line), tip (tooltip, one line per shift)}.
@@ -2126,7 +2160,7 @@ async function sbHistLoad(retry){   // (15.68.26) retry=true: refetch only the s
 }
 
 // ==== (15.68.27) PRODUCTIVE TIME TAB ====
-// SDC Productive Time v2.3.2, author dusmoyer (third party). The tool below is embedded as written, changed only for mounting:
+// SDC Productive Time v2.3.2, created by dusmoyer (author login, third party; credited on the tab since 15.68.36). The tool below is embedded as written, changed only for mounting:
 //   - ui(host) builds its UI inside the tab (host = #sb-pt-host) instead of a full-screen overlay; no close button;
 //   - no floating launcher button; its API is a local (SDCIdle) instead of window.SDCIdle; no window.__SDC_IDLE_* flags;
 //   - its element ids start with sbpt (were sdc) so they cannot collide with the standalone script;
@@ -2146,6 +2180,15 @@ function sbPtCreate(){
     QXX6: 'America/Chicago' /* Elwood/Joliet IL */, SAV7: 'America/New_York' /* Pooler GA */, FTW8: 'America/Chicago' /* Dallas TX */ };
   const TZS = [['America/New_York', 'Eastern'], ['America/Chicago', 'Central'], ['America/Denver', 'Mountain'], ['America/Phoenix', 'Arizona (no DST)'], ['America/Los_Angeles', 'Pacific']];
   const _ls = window['local' + 'Storage'];
+  function boardTimes(wh) {
+    try {
+      if (!wh || typeof sbSiteSchedules !== 'function') return null;
+      const s = sbSiteSchedules(wh, null), p2 = n => String(n).padStart(2, '0'), hm = (h, m) => p2(h) + ':' + p2(m);
+      const one = x => (x && x.p1 && x.p2 && x.p3) ? [hm(x.p1.sh, x.p1.sm), hm(x.p3.eh, x.p3.em), hm(x.p2.eh, x.p2.em), hm(x.p1.eh, x.p1.em)] : null;
+      const day = one(s.days), night = one(s.nights);
+      return (day || night) ? { day, night } : null;
+    } catch (e) { return null; }
+  }
   function siteCfg(wh) {
     let saved = {}; try { saved = JSON.parse(_ls.getItem('sdcPT2_' + wh) || '{}'); } catch (e) {}
     const tz = SITES[wh] || null;
@@ -2153,6 +2196,10 @@ function sbPtCreate(){
     c.schedSaved = !!saved.day;
     for (const k of ['day', 'night']) { c[k] = (c[k] || []).slice(); for (let i = 0; i < 4; i++) if (!c[k][i]) c[k][i] = SCHED_DEFAULT[k][i]; }
     c.brkLen = c.brkLen || 30; c.lunLen = c.lunLen || 30;
+    // (15.68.35) No saved config for the site: show the Sync Board's schedule for it (Settings override, else SITE_SCHEDULES).
+    // Tool fields are [SOS, EOS, paid break start, lunch start] = [P1 start, P3 end, P2 end, P1 end]. Saved values always win.
+    c.schedBoard = false;
+    if (!c.schedSaved) { const b = boardTimes(wh); if (b) for (const k of ['day', 'night']) if (b[k]) { c[k] = b[k]; c.schedBoard = true; } }
     return c;
   }
   function saveSiteCfg(wh, c) { try { _ls.setItem('sdcPT2_' + wh, JSON.stringify({ tz: c.tz, tzConfirmed: true, day: c.day, night: c.night, brkLen: c.brkLen, lunLen: c.lunLen })); } catch (e) {} }
@@ -3005,7 +3052,9 @@ function sbPtCreate(){
     const loadSite = () => { const wh = $('#sbptSite').value.trim().toUpperCase(), c = siteCfg(wh);
       $('#sbptDS').value = c.day[0]; $('#sbptDE').value = c.day[1]; $('#sbptNS').value = c.night[0]; $('#sbptNE').value = c.night[1];
       $('#sbptDB').value = c.day[2]; $('#sbptDL').value = c.day[3]; $('#sbptNB').value = c.night[2]; $('#sbptNL').value = c.night[3]; $('#sbptTZ').value = c.tz;
-      $('#sbptTZNote').textContent = !wh ? '' : !c.tzConfirmed ? `${wh}: time zone not on file \u2013 confirm SITE TIME ZONE before running (defaulting to Eastern).`
+      $('#sbptTZNote').style.color = (c.schedBoard && c.tzConfirmed) ? C.grey : C.red;
+      $('#sbptTZNote').textContent = !wh ? '' : !c.tzConfirmed ? `${wh}: time zone not on file \u2013 confirm SITE TIME ZONE before running (defaulting to Eastern).` + (c.schedBoard ? ` Times from the Sync Board schedule for ${wh}.` : '')
+        : c.schedBoard ? `Times from the Sync Board schedule for ${wh}. They're saved for ${wh} once you run.`
         : !c.schedSaved ? `${wh}: shift times below are the network default \u2013 change them to ${wh}'s SOS / EOS / lunch / paid break before running. They're saved for ${wh} once you run.` : ''; };
     $('#sbptSite').addEventListener('change', loadSite); loadSite();
     ov.querySelectorAll('.sdcHM').forEach(el => el.addEventListener('blur', () => { if (!el.value) { el.style.borderColor = '#ccc'; return; } const v = toHM(el.value); el.style.borderColor = v ? '#ccc' : C.red; if (v) el.value = v; }));
@@ -3177,7 +3226,7 @@ function sbSiteThroughput(d){
     // -> part of the Site CPLH loaded-volume numerator. 0 on non-sort sites. Hours (denominator)
     // already include their hours via the PPR throughput window, so only the volume is added.
     const cplhLoadedTotes=(cplhToFluid.fluidToteUnits||0)+(d?.palletizeTote?.jobs||0);
-    // OB NTP (Pack & Ship) combined jobs also feed the Site CPLH volume numerator. 0 on sites
+    // OB NTP (Pack & Ship) combined jobs (15.68.29: Pack Multis + Pack Singles, 4 job counts) also feed the Site CPLH volume numerator. 0 on sites
     // without the process. Small number, minor impact.
     const cplhObNtp=(d?.obNtp?.combined||0);
     const siteThroughputVol=obDockFluid+stowJobs+palletCases24+cplhLoadedTotes+cplhObNtp;
@@ -6915,13 +6964,15 @@ async function fetchDayData(site,dayOffset){
         const palletizeToteUrl=buildFnUrl(site,PROCESS_IDS.palletizeTote,start,0,0,end,eh,em);
         // OB NTP (Pack & Ship) for sites that have it. Combined jobs feed Site CPLH volume. 0 otherwise.
         const obNtpUrl=buildFnUrl(site,PROCESS_IDS.obNtp,start,0,0,end,eh,em);
+        const obNtpSUrl=buildFnUrl(site,PROCESS_IDS.obNtpS,start,0,0,end,eh,em);   // (15.68.29) Pack Singles
         // PPR over the window for the hours (IB actual, DA transfer, throughput).
         const pprUrl=buildPPRUrl(site,start,0,0,end,eh,em);
         // VRET actual = Vendor Return PACK EACH-Total over the day window (same source + basis the
         // VRETs tab uses via vretFetchOne). Compared against the GalaxyBI Vendor Returns LP plan.
-        const [stowHtml,palletStowHtml,toFluidHtml,toDockHtml,palletizeToteHtml,obNtpHtml,pprHtml,vretPackVol]=await Promise.all([
-            fetchHTML(stowUrl),fetchHTML(palletStowUrl),fetchHTML(toFluidUrl),fetchHTML(toDockUrl),fetchHTML(palletizeToteUrl),fetchHTML(obNtpUrl),fetchHTML(pprUrl),
-            vretFetchOne(site,PROCESS_IDS.vretPack,start,0,0,end,eh,em)
+        const [stowHtml,palletStowHtml,toFluidHtml,toDockHtml,palletizeToteHtml,obNtpHtml,pprHtml,vretPackVol,obNtpSHtml]=await Promise.all([
+            fetchHTML(stowUrl),fetchHTML(palletStowUrl),fetchHTML(toFluidUrl),fetchHTML(toDockUrl),fetchHTML(palletizeToteUrl),fetchHTML(obNtpUrl).catch(()=>''),fetchHTML(pprUrl),
+            vretFetchOne(site,PROCESS_IDS.vretPack,start,0,0,end,eh,em),
+            fetchHTML(obNtpSUrl).catch(()=>'')   // (15.68.29) a failed Pack report counts as 0 and never breaks the day
         ]);
         const stow=parseFnRollup(stowHtml);
         const pStow=parseFnRollup(palletStowHtml);
@@ -6930,7 +6981,7 @@ async function fetchDayData(site,dayOffset){
         // Loaded totes = Fluid Load - Tote units + Palletize - Tote jobs (loaded freight).
         const sortTotesLoaded=(toFluid.fluidToteUnits||0)+((parsePalletizeTote(palletizeToteHtml)||{}).jobs||0);
         // OB NTP (Pack & Ship) combined jobs for the Site CPLH volume. 0 on sites without it.
-        const obNtpCombined=(parseObNtp(obNtpHtml)||{}).combined||0;
+        const obNtpCombined=((parseObNtp(obNtpHtml)||{}).combined||0)+((parseObNtp(obNtpSHtml)||{}).combined||0);   // (15.68.29) Multis + Singles
         const ppr=parsePPR(pprHtml);
         const palletCases=pStow.palletCases||0;
         const ibVol=(stow.totalUnits||0)+palletCases;
@@ -8362,7 +8413,8 @@ function processData(raw){
         // OB NTP (Pack & Ship): actual-only. packed+shipped jobs, hours, blended rate. 0 on sites
         // without the report. Combined jobs flow into the Site CPLH volume numerator (below/elsewhere).
         const obntp=d.obNtp||{};
-        m.obntp[p]={packed:obntp.packed||0,shipped:obntp.shipped||0,combined:obntp.combined||0,directHours:obntp.directHours||0,rate:obntp.rate||0,headcount:obntp.headcount||0};
+        m.obntp[p]={packed:obntp.packed||0,shipped:obntp.shipped||0,combined:obntp.combined||0,directHours:obntp.directHours||0,rate:obntp.rate||0,headcount:obntp.headcount||0,
+            mPacked:obntp.mPacked!=null?obntp.mPacked:(obntp.packed||0),mShipped:obntp.mShipped!=null?obntp.mShipped:(obntp.shipped||0),sPacked:obntp.sPacked||0,sShipped:obntp.sShipped||0};   // (15.68.29) per report
     });
     // Cumulative running totals for the SYNC METRICS rows ONLY (IB totalStow, OB syncLoaded,
     // Sort totalUnits). The per-period rows (CTI/PTI, Pick - Total, Cases Picked, Loaded per
@@ -8438,7 +8490,7 @@ function blankFuturePeriods(config){
             const prefixes=['ib-sync-','ib-stow-','ib-cases-','ib-pallets-','ib-palletcases-','ib-csr-','ib-cti-','ib-rate-','ib-density-','ib-dhrs-','ib-dpct-','ib-ihrs-','ib-ipct-','ib-thrs-','ib-cplh-','ib-op-',
                 'ob-sync-','ob-pick-','ob-cases-','ob-rate-','ob-density-','ob-loadp-','ob-floadrate-','ob-palletloaded-','ob-dhrs-','ob-dpct-','ob-ihrs-','ob-ipct-','ob-thrs-','ob-cplh-','ob-op-',
                 'sort-total-','sort-units-','sort-rate-','sort-dhrs-',
-                'obntp-packed-','obntp-shipped-','obntp-combined-','obntp-hrs-','obntp-rate-'];
+                'obntp-packed-','obntp-shipped-','obntp-mpacked-','obntp-mshipped-','obntp-spacked-','obntp-sshipped-','obntp-combined-','obntp-hrs-','obntp-rate-'];
             prefixes.forEach(pre=>{const el=document.getElementById(pre+pk);if(el){el.textContent='';el.style.background='';}});
         }
     });
@@ -8517,7 +8569,7 @@ function renderOB(m){
     const load3=p3.periodLoaded!=null?p3.periodLoaded:p3.loadedUnits;
     setEl('ob-loadp-p1',fmt(load1));setEl('ob-loadp-p2',fmt(load2));setEl('ob-loadp-p3',fmt(load3));setEl('ob-loadp-total',fmt(f.loadedUnits));
     // TO Fluid Load Rate (JPH): per-period from each window's fluidLoadRate; Total = full-shift.
-    {const fr=v=>v>0?fmt(v,1):'\u2014';setEl('ob-floadrate-p1',fr(p1.fluidLoadRate));setEl('ob-floadrate-p2',fr(p2.fluidLoadRate));setEl('ob-floadrate-p3',fr(p3.fluidLoadRate));setEl('ob-floadrate-total',fr(f.fluidLoadRate));}   // (15.68.15) no hours -> \u2014
+    {const fr=v=>sbFloadRateOk(v)?fmt(v,1):'\u2014';setEl('ob-floadrate-p1',fr(p1.fluidLoadRate));setEl('ob-floadrate-p2',fr(p2.fluidLoadRate));setEl('ob-floadrate-p3',fr(p3.fluidLoadRate));setEl('ob-floadrate-total',fr(f.fluidLoadRate));}   // (15.68.15) no hours -> \u2014
     // Conditional format Loaded per Period cells vs targets (per-period target = goal / #periods)
     if(obG>0){const periods=loadConfig().schedType==='4Q'?4:3;const cc2=cfColors();const perTgt=obG/periods;
         [['ob-loadp-p1',load1,perTgt],['ob-loadp-p2',load2,perTgt],['ob-loadp-p3',load3,perTgt],['ob-loadp-total',f.loadedUnits,obG]].forEach(([id,act,tgt])=>{
@@ -8616,11 +8668,13 @@ function renderObNtp(m){
     const hasData=(f.combined||0)>0||(f.directHours||0)>0;
     if(sec)sec.style.display=hasData?'':'none';
     if(!hasData)return;
-    setEl('obntp-packed-p1',fmt(p1.packed));setEl('obntp-packed-p2',fmt(p2.packed));setEl('obntp-packed-p3',fmt(p3.packed));setEl('obntp-packed-total',fmt(f.packed));
-    setEl('obntp-shipped-p1',fmt(p1.shipped));setEl('obntp-shipped-p2',fmt(p2.shipped));setEl('obntp-shipped-p3',fmt(p3.shipped));setEl('obntp-shipped-total',fmt(f.shipped));
+    // (15.68.29) Four job counts: Multis / Singles x Scan Verify Large (packed) / Scan Packages (shipped).
+    [['mpacked','mPacked'],['mshipped','mShipped'],['spacked','sPacked'],['sshipped','sShipped']].forEach(([id,k])=>{setEl('obntp-'+id+'-p1',fmt(p1[k]));setEl('obntp-'+id+'-p2',fmt(p2[k]));setEl('obntp-'+id+'-p3',fmt(p3[k]));setEl('obntp-'+id+'-total',fmt(f[k]));});
     setEl('obntp-combined-p1',fmt(p1.combined));setEl('obntp-combined-p2',fmt(p2.combined));setEl('obntp-combined-p3',fmt(p3.combined));setEl('obntp-combined-total',fmt(f.combined));
-    setEl('obntp-hrs-p1',fmt(p1.directHours,2));setEl('obntp-hrs-p2',fmt(p2.directHours,2));setEl('obntp-hrs-p3',fmt(p3.directHours,2));setEl('obntp-hrs-total',fmt(f.directHours,2));
-    setEl('obntp-rate-p1',fmt(p1.rate,1));setEl('obntp-rate-p2',fmt(p2.rate,1));setEl('obntp-rate-p3',fmt(p3.rate,1));setEl('obntp-rate-total',fmt(f.rate,1));
+    // (15.68.29) The reports have blank paid hours: no hours -> a dash, never a made-up or shifted number.
+    {const hv=(v,d)=>v>0?fmt(v,d):'\u2014';
+    setEl('obntp-hrs-p1',hv(p1.directHours,2));setEl('obntp-hrs-p2',hv(p2.directHours,2));setEl('obntp-hrs-p3',hv(p3.directHours,2));setEl('obntp-hrs-total',hv(f.directHours,2));
+    setEl('obntp-rate-p1',hv(p1.rate,1));setEl('obntp-rate-p2',hv(p2.rate,1));setEl('obntp-rate-p3',hv(p3.rate,1));setEl('obntp-rate-total',hv(f.rate,1));}
 }
 
 function updateTargetRows(){
@@ -8844,13 +8898,14 @@ function sbPlannerHC(m,key){
 function sbPlannerPrefill(m){
     const has=!!(m&&m.ib&&m.ob), ib=has?(m.ib.full||{}):{}, ob=has?(m.ob.full||{}):{};
     const v=x=>has?((typeof x==='number'&&isFinite(x))?x:0):null;
-    const load={actual:v(ob.loadedUnits),rate:v(ob.fluidLoadRate),hc:sbPlannerHC(m,'load')};
+    const load={actual:v(ob.loadedUnits),rate:v(sbFloadRateOk(ob.fluidLoadRate)?ob.fluidLoadRate:0),hc:sbPlannerHC(m,'load')};
+    const loadOverCap=has&&typeof ob.fluidLoadRate==='number'&&ob.fluidLoadRate>SB_FLOAD_RATE_MAX;
     return{hasData:has,
         ib:{actual:v(ib.totalStow),rate:v(ib.rate),hc:sbPlannerHC(m,'ib')},
         // (15.68.3) DA actual is loaded cases (the DA Sync Metrics total) on both bases; Pick keeps Pick Rate (D-13).
         pick:{actual:v(ob.loadedUnits),rate:v(ob.pickRate),hc:sbPlannerHC(m,'pick')},
         load:load,
-        loadAvailable:has&&load.actual>0&&load.rate>0&&load.hc>0};
+        loadAvailable:has&&load.actual>0&&load.rate>0&&load.hc>0,loadOverCap:loadOverCap};
 }
 // Copy Scenario text (design §6.6, Requirement 7.13): at most 12 lines with site, shift, department,
 // basis, inputs, outputs, the Estimate/Advisory label, and the data time. s: scenario numbers (or
@@ -8999,7 +9054,8 @@ function sbPlannerOpen(dept){
             if(st.dept==='ib'&&has&&cardMin!=null&&Math.round(clk.prodRemainMin-cardMin)!==0)notes.push('Card pace text uses a fixed 60-min break; this planner uses the site schedule.');
             if(st.dept==='da'){
                 notes.push('Pick basis projects loaded cases with Pick Rate \u00D7 pick HC, like the card pace text. Pick Rate counts picked cases per hour, not loaded cases.');
-                if(pf.hasData&&!pf.loadAvailable)notes.push(st.basis==='load'?'Loading capacity unavailable. Enter load values or switch to Pick.':'Loading capacity unavailable. Showing the Pick Rate projection.');
+                if(pf.hasData&&pf.loadOverCap)notes.push('TO Fluid Load Rate is above '+SB_FLOAD_RATE_MAX+' JPH, so it is not used. '+(st.basis==='load'?'Enter load values or switch to Pick.':'Showing the Pick Rate projection.'));
+                else if(pf.hasData&&!pf.loadAvailable)notes.push(st.basis==='load'?'Loading capacity unavailable. Enter load values or switch to Pick.':'Loading capacity unavailable. Showing the Pick Rate projection.');
                 if(st.basis==='load')notes.push('TO Fluid Load Rate counts jobs per hour; loaded cases also include dock pallet cases and loaded totes.');
             }
             const nb=O('notes');nb.textContent='';notes.forEach(s=>{const d=document.createElement('div');d.textContent=s;nb.appendChild(d);});
@@ -9421,9 +9477,11 @@ function buildHTML(){return `
 
 <section class="metrics-section ob-section" id="obntp-section"><div class="section-header"><h2>OB | NTP</h2><span class="meta-text" style="font-size:10px;color:#888;">Pack &amp; Ship</span></div>
 <table class="metrics-table"><thead><tr><th></th><th>P1</th><th>P2</th><th>P3</th><th>Total</th></tr></thead><tbody>
-<tr><td>Jobs Packed</td><td id="obntp-packed-p1">0</td><td id="obntp-packed-p2">0</td><td id="obntp-packed-p3">0</td><td id="obntp-packed-total">0</td></tr>
-<tr><td>Jobs Shipped</td><td id="obntp-shipped-p1">0</td><td id="obntp-shipped-p2">0</td><td id="obntp-shipped-p3">0</td><td id="obntp-shipped-total">0</td></tr>
-<tr class="row-total"><td>Total Jobs <span style="font-size:9px;color:#888;">(Packed + Shipped)</span></td><td id="obntp-combined-p1">0</td><td id="obntp-combined-p2">0</td><td id="obntp-combined-p3">0</td><td id="obntp-combined-total">0</td></tr>
+<tr><td>Multis \u2013 Scan Verify Large <span style="font-size:9px;color:#888;">(packed)</span></td><td id="obntp-mpacked-p1">0</td><td id="obntp-mpacked-p2">0</td><td id="obntp-mpacked-p3">0</td><td id="obntp-mpacked-total">0</td></tr>
+<tr><td>Multis \u2013 Scan Packages <span style="font-size:9px;color:#888;">(shipped)</span></td><td id="obntp-mshipped-p1">0</td><td id="obntp-mshipped-p2">0</td><td id="obntp-mshipped-p3">0</td><td id="obntp-mshipped-total">0</td></tr>
+<tr><td>Singles \u2013 Scan Verify Large <span style="font-size:9px;color:#888;">(packed)</span></td><td id="obntp-spacked-p1">0</td><td id="obntp-spacked-p2">0</td><td id="obntp-spacked-p3">0</td><td id="obntp-spacked-total">0</td></tr>
+<tr><td>Singles \u2013 Scan Packages <span style="font-size:9px;color:#888;">(shipped)</span></td><td id="obntp-sshipped-p1">0</td><td id="obntp-sshipped-p2">0</td><td id="obntp-sshipped-p3">0</td><td id="obntp-sshipped-total">0</td></tr>
+<tr class="row-total"><td>Total Jobs <span style="font-size:9px;color:#888;">(Multis + Singles, packed + shipped)</span></td><td id="obntp-combined-p1">0</td><td id="obntp-combined-p2">0</td><td id="obntp-combined-p3">0</td><td id="obntp-combined-total">0</td></tr>
 <tr><td>Total Hours</td><td id="obntp-hrs-p1">0</td><td id="obntp-hrs-p2">0</td><td id="obntp-hrs-p3">0</td><td id="obntp-hrs-total">0</td></tr>
 <tr class="row-rate"><td${sbGlossTip('JPH')}>Rate (JPH)</td><td id="obntp-rate-p1">\u2014</td><td id="obntp-rate-p2">\u2014</td><td id="obntp-rate-p3">\u2014</td><td id="obntp-rate-total">\u2014</td></tr>
 </tbody></table></section>
@@ -9629,8 +9687,8 @@ function buildHTML(){return `
 </div></main>
 <main id="tab-prodtime" class="tab-content"><div class="vrets-container">
 <div class="section-header"><h2>Productive Time</h2><span class="meta-text">Nothing is fetched until you click Run Query.</span></div>
+<div id="sb-pt-credit" class="meta-text" style="display:block;font-size:12px;margin:0 0 8px;">SDC Productive Time v2.3.2 \u00b7 Created by dusmoyer</div>
 <div id="sb-pt-host"></div>
-<div class="meta-text" style="margin-top:8px;">SDC Productive Time v2.3.2 \u00b7 by dusmoyer \u00b7 embedded in the Sync Board.</div>
 </div></main>
 
 <main id="tab-support" class="tab-content"><div class="support-grid">
@@ -10601,7 +10659,7 @@ async function fetchHourlyData(){
     // function) — no separate fetch needed.
     try{
         const hrTick=sbProgressTick(hours.length,(n,t)=>{if(statusEl&&/^Fetching hourly data/.test(statusEl.textContent))statusEl.textContent='Fetching hourly data... '+n+'/'+t;});   // (15.68.8) V4
-        const results=await Promise.all(hours.map(hr=>hrTick(fetchPeriod(site,startDate,hr))));
+        const results=await Promise.all(hours.map(hr=>hrTick(fetchPeriod(site,startDate,hr,{noObNtpS:true}))));   // (15.68.29) Hourly does not read Pack & Ship
         const hourlyData=results.map((raw,i)=>{
             const stow=raw.stow||{},pStow=raw.palletStow||{},pick=raw.pick||{},obDock=raw.obDock||{},sort=raw.sort||{},ppr=raw.ppr||{},rsr=raw.rsr||{},toFluid=raw.toFluidLoad||{},toDock=raw.toDock||{};
             // OB loaded volume (cases) = TO Fluid Load jobs + Transfer Out Dock pallet cases (split
@@ -12013,6 +12071,8 @@ function getEosSafetyCount(){try{const n=parseInt(localStorage.getItem(EOS_SAFET
 function setEosSafetyCount(n){try{localStorage.setItem(EOS_SAFETY_COUNT_KEY,String(Math.max(1,Math.min(50,n))));}catch(e){}}
 // Build the <tr>s for the Safety table. Standalone (not a renderEOSWash closure) so the "+ Add Row"
 // handler can re-render just the tbody. Inputs are .eos-manual so they save/restore like the rest.
+// (15.68.34) Two more per-row boxes, same cell as the others: eos-sf-dire-<i> (DIREs completed by that AM) and
+// eos-sf-tcaudit-<i> (Take Charge audits done, a box like Daily ARC). New keys only; old washes load with them empty.
 function eosSafetyRowsHTML(n){
     const cell=(id)=>`<td><input type="text" class="support-input eos-manual" id="${id}" style="width:100%;box-sizing:border-box;background:#ffffcc;color:#000;border:1px solid #999;border-radius:3px;"></td>`;
     // (15.60.0) The Safety "Bridge" note is a wrapping, auto-growing textarea (same id, so saved
@@ -12024,7 +12084,7 @@ function eosSafetyRowsHTML(n){
     const paCell=(i)=>`<td><div class="eos-sf-pa-list" data-row="${i}"><input type="text" class="support-input eos-manual eos-sf-pa-input" id="eos-sf-pa-${i}" aria-label="PA name 1" style="${EOS_PA_INPUT_CSS}"></div><button type="button" class="btn btn-small eos-sf-pa-btn eos-sf-pa-add" aria-label="Add PA" style="margin-top:4px;padding:1px 6px;font-size:10px;line-height:1.4;background:#2e7d32;color:#fff;border-color:#2e7d32;">+ Add PA</button></td>`;
     let html='';
     for(let i=0;i<n;i++){
-        html+='<tr>'+cell('eos-sf-name-'+i)+cell('eos-sf-rbi-'+i)+cell('eos-sf-audit-'+i)+cell('eos-sf-icare-'+i)+paCell(i)+cell('eos-sf-arc-'+i)+bridgeCell('eos-sf-bridge-'+i)+'</tr>';
+        html+='<tr>'+cell('eos-sf-name-'+i)+cell('eos-sf-rbi-'+i)+cell('eos-sf-audit-'+i)+cell('eos-sf-icare-'+i)+cell('eos-sf-dire-'+i)+paCell(i)+cell('eos-sf-arc-'+i)+cell('eos-sf-tcaudit-'+i)+bridgeCell('eos-sf-bridge-'+i)+'</tr>';
     }
     return html;
 }
@@ -13357,6 +13417,39 @@ function sbAutoGrowTa(el){
         el.style.overflowY='hidden';
     }catch(e){}
 }
+// (15.68.33) The three CPLH bridges existed twice: a box in Shift Accuracy (top) and the same bridge
+// in the department / site row lower down. The lower box stays the one editable box; the top cell is a
+// read-only copy (class eos-bridge-mirror). top = old Shift Accuracy storage key, low = the kept box.
+const SB_EOS_CPLH_BRIDGES={
+    'IB CPLH':{top:'eos-bridge-acc-ib-cplh',low:'eos-bridge-ib-total',key:'ib-cplh'},
+    'DA CPLH':{top:'eos-bridge-acc-da-cplh',low:'eos-bridge-da-total',key:'da-cplh'},
+    'Site CPLH':{top:'eos-bridge-acc-site-cplh',low:'eos-bridge-throughput',key:'site-cplh'}
+};
+// Moves text saved in an old top box into the lower box (kept when the lower box is empty, appended on a
+// new line when different, ignored when the same) and removes the retired top key so a cleared lower box
+// never gets old text back. s = the saved-support object; returns true when s changed.
+function sbEosMergeCplhBridges(s){
+    let changed=false;
+    Object.keys(SB_EOS_CPLH_BRIDGES).forEach(k=>{
+        const p=SB_EOS_CPLH_BRIDGES[k];
+        if(!Object.prototype.hasOwnProperty.call(s,p.top))return;
+        const top=String(s[p.top]==null?'':s[p.top]).trim();
+        const low=String(s[p.low]==null?'':s[p.low]).trim();
+        if(top&&!low){s[p.low]=top;}
+        else if(top&&top!==low&&low.indexOf(top)<0){s[p.low]=low+'\n'+top;}
+        delete s[p.top];changed=true;
+    });
+    return changed;
+}
+// Fills each read-only top copy from its lower box.
+function sbEosCplhMirrorSync(){
+    try{
+        document.querySelectorAll('.eos-bridge-mirror').forEach(m=>{
+            const src=document.getElementById(m.getAttribute('data-src'));
+            m.textContent=src?String(src.value||''):'';
+        });
+    }catch(e){}
+}
 function sbAutoGrowAll(root){
     try{
         const r=root||document.getElementById('eoswash-content');if(!r)return;
@@ -13953,7 +14046,10 @@ function renderEOSWash(data){
         }
         // (15.64.3) Bridge box only when Delta is negative (below plan). Reuses the standard Bridge
         // textarea (eos-bridge-ta: saved by id, auto-grow, flattened in the email capture).
-        const bridgeCell=below?bridge('acc-'+slug(label)):'<td></td>';
+        // (15.68.33) CPLH rows: the bridge is edited once, in the IB TOTAL / DA TOTAL / THROUGHPUT row below;
+        // this cell is a read-only copy of that text.
+        const cb=SB_EOS_CPLH_BRIDGES[label];
+        const bridgeCell=below?(cb?`<td><div class="eos-bridge-mirror" id="eos-bridge-mirror-${cb.key}" data-src="${cb.low}" title="Read-only copy. Edit this bridge in the ${label==='IB CPLH'?'INBOUND TOTAL':label==='DA CPLH'?'OUTBOUND TOTAL':'THROUGHPUT'} row below." style="min-height:38px;line-height:1.3;text-align:left;white-space:pre-wrap;word-wrap:break-word;background:#ffffcc;color:#000;border:1px solid #999;border-radius:3px;padding:2px 4px;box-sizing:border-box;width:100%;"></div></td>`:bridge('acc-'+slug(label))):'<td></td>';
         return `<tr><td>${label}</td><td>${plan?fv(plan,dec):'\u2014'}</td><td>${act?fv(act,dec):'\u2014'}</td><td>${deltaCell}</td><td style="${bg(varc)}">${varc>0?varc.toFixed(1)+'%':'\u2014'}</td>${bridgeCell}</tr>`;
     };
     const accuracyHTML=`<section class="eoswash-section">
@@ -14071,7 +14167,7 @@ function renderEOSWash(data){
     const safetyCount=getEosSafetyCount();
     const safetyHTML=`<section class="eoswash-section eos-safety-section">
         <h3>Safety Summary</h3>
-        <table class="metrics-table" id="eos-safety-table"><thead><tr><th style="text-align:left;">Leader Name</th><th>Weekly RBI</th><th>Trailer Audits</th><th>I-Care</th><th>PA Name</th><th>Daily ARC</th><th>Bridge</th></tr></thead><tbody id="eos-safety-tbody">
+        <table class="metrics-table" id="eos-safety-table"><thead><tr><th style="text-align:left;">Leader Name</th><th>Weekly RBI</th><th>Trailer Audits</th><th>I-Care</th><th>DIREs Completed</th><th>PA Name</th><th>Daily ARC</th><th>Take Charge Audit</th><th>Bridge</th></tr></thead><tbody id="eos-safety-tbody">
         ${eosSafetyRowsHTML(safetyCount)}
         </tbody></table>
         <div style="margin-top:8px;"><button id="eos-safety-add" class="btn btn-small" style="background:#2e7d32;color:#fff;border-color:#2e7d32;">+ Add Row</button> <button id="eos-safety-remove" class="btn btn-small" style="background:#c62828;color:#fff;border-color:#c62828;">\u2212 Remove Row</button></div>
@@ -14109,6 +14205,8 @@ function renderEOSWash(data){
     { const staleIds=['eos-bl-ib-dunits','eos-bl-ib-dcases','eos-bl-da-dunits','eos-bl-da-dcases','eos-bl-ipt','eos-q-bincol-dpmo','eos-q-shipfail-dpmo'];
       const s0=loadSupport();
       if(staleIds.some(k=>Object.prototype.hasOwnProperty.call(s0,k))){staleIds.forEach(k=>{delete s0[k];});saveSupport(s0);} }
+    // (15.68.33) Text saved in an old Shift Accuracy CPLH bridge box moves into the lower box (once).
+    { const s1=loadSupport(); if(sbEosMergeCplhBridges(s1))saveSupport(s1); }
     const sup=loadSupport();
     content.querySelectorAll('.eos-manual').forEach(el=>{
         if(sup[el.id]!=null)el.value=sup[el.id];
@@ -14126,6 +14224,9 @@ function renderEOSWash(data){
     // (15.53.0) Safety PA Name lists: restore extra PAs (after the generic restore above) and
     // wire the "+ Add PA" buttons.
     wireEosSafetyPas(document.getElementById('eos-safety-tbody'));
+    // (15.68.33) Shift Accuracy CPLH bridge copies follow the lower boxes (restored text, then live typing).
+    Object.keys(SB_EOS_CPLH_BRIDGES).forEach(k=>{const el=document.getElementById(SB_EOS_CPLH_BRIDGES[k].low);if(el)el.addEventListener('input',sbEosCplhMirrorSync);});
+    sbEosCplhMirrorSync();
 
     // (15.47.0) Atlas Breakdown THRESHOLD + DPMO are read-only copies of the Sync-tab ICQA ATLAS
     // cells; refreshEosAtlasFromSync fills them and runs updateAtlasThreshold (red + reason row).
@@ -14385,6 +14486,9 @@ function sbFlattenControlsForCapture(capMap,cloneRoot,opts){
         const sp=it.firstElementChild;
         if(sp&&sp.tagName==='SPAN')sp.style.width='100%';
     });
+    // (15.68.33) The read-only CPLH bridge copies in Shift Accuracy are not captured (the Snip goes
+    // through here too): each CPLH bridge shows once, from its box in the department / site section.
+    cloneRoot.querySelectorAll('.eos-bridge-mirror').forEach(m=>{m.textContent='';m.style.setProperty('display','none','important');});
     // (15.65.0) Safety PXT: only the pasted image (the Snip goes through here too).
     if(typeof sbEosPxtPrepClone==='function')sbEosPxtPrepClone(cloneRoot);
 }
@@ -15162,15 +15266,15 @@ function addLaunchBtn(){
             // Default: right edge, vertically centered (clear of FCLM's top search box, the
             // bottom-left "Analyze Fast Starts" button, and the data table). Draggable; a saved
             // position overrides this via the inline style set below.
-            '#sb-launch{position:fixed;top:50%;left:20px;right:auto;width:max-content;max-width:90vw;transform:translateY(-50%);z-index:99999;display:flex;align-items:center;gap:12px;'+
-            'padding:18px 34px;border-radius:60px;cursor:grab;color:#fff;overflow:hidden;isolation:isolate;'+
-            "font:900 23px/1 'Segoe UI',sans-serif;letter-spacing:.5px;white-space:nowrap;text-shadow:0 2px 6px rgba(0,0,0,.35);"+
+            '#sb-launch{position:fixed;top:50%;left:20px;right:auto;width:max-content;max-width:90vw;transform:translateY(-50%);z-index:99999;display:flex;align-items:center;gap:9px;'+
+            'padding:14px 26px;border-radius:60px;cursor:grab;color:#fff;overflow:hidden;isolation:isolate;'+
+            "font:900 18px/1 'Segoe UI',sans-serif;letter-spacing:.5px;white-space:nowrap;text-shadow:0 2px 6px rgba(0,0,0,.35);"+
             'background:linear-gradient(135deg,#0d47a1 0%,#1565c0 35%,#4a9eff 65%,#00c6ff 100%);'+
-            'border:3px solid rgba(255,255,255,.45);'+
+            'border:2px solid rgba(255,255,255,.45);'+
             'animation:sbLaunchGlow 2.2s ease-in-out infinite;'+
             'transition:box-shadow .2s ease;user-select:none;}'+
             '#sb-launch.sb-dragging{cursor:grabbing;animation:none;opacity:.92;}'+
-            '#sb-launch .sb-launch-grip{font-size:18px;opacity:.75;position:relative;z-index:2;cursor:grab;margin-right:-2px;}'+
+            '#sb-launch .sb-launch-grip{font-size:14px;opacity:.75;position:relative;z-index:2;cursor:grab;margin-right:-2px;}'+
             // Rotating conic-gradient halo ring (sits behind via ::before)
             '#sb-launch::before{content:"";position:absolute;left:50%;top:50%;width:160%;aspect-ratio:1/1;z-index:-1;'+
             'transform:translate(-50%,-50%);'+
@@ -15181,7 +15285,7 @@ function addLaunchBtn(){
             'background:linear-gradient(100deg,transparent,rgba(255,255,255,.55),transparent);transform:skewX(-20deg);'+
             'animation:sbLaunchShimmer 3.4s ease-in-out infinite;}'+
             '#sb-launch:hover{filter:brightness(1.08);}'+
-            '#sb-launch .sb-launch-icon{font-size:28px;line-height:1;position:relative;z-index:2;}'+
+            '#sb-launch .sb-launch-icon{font-size:22px;line-height:1;position:relative;z-index:2;}'+
             '#sb-launch .sb-launch-text{position:relative;z-index:2;}';
         document.head.appendChild(st);
     }
@@ -15194,7 +15298,7 @@ function addLaunchBtn(){
     try{
         const pos=JSON.parse(localStorage.getItem('syncboard_launch_pos')||'null');
         if(pos&&typeof pos.left==='number'&&typeof pos.top==='number'){
-            const bw=b.offsetWidth||220, bh=b.offsetHeight||64;
+            const bw=b.offsetWidth||172, bh=b.offsetHeight||54;
             const maxL=Math.max(4,window.innerWidth-bw-4), maxT=Math.max(4,window.innerHeight-bh-4);
             const L=Math.min(Math.max(4,pos.left),maxL), T=Math.min(Math.max(4,pos.top),maxT);
             b.style.left=L+'px';b.style.top=T+'px';b.style.right='auto';b.style.transform='none';
