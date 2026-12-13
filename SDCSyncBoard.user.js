@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDC Sync Board
 // @namespace    https://fclm-portal.amazon.com
-// @version      15.68.37
+// @version      15.68.38
 // @description  Full shift sync board dashboard on FCLM - IB/OB/Sort metrics, CPLH, Support Teams
 // @author       snodgtyl
 // @updateURL    https://raw.githubusercontent.com/Snodgtyl/Tampermonkey-scripts/main/SDCSyncBoard.user.js
@@ -344,7 +344,7 @@ const FASTSTART_LOG_KEY='syncboard_fastStartLog_v1';
 // as the SOS / Fast Start posts (no Google, no third-party storage — Amazon-friendly). The URL is
 // baked in as the DEFAULT so tracking runs for every user with no Settings step; a Settings field
 // remains an optional per-browser override. Blank = tracking disabled. ---
-const SB_VERSION='15.68.37';   // keep in sync with the @version header; recorded on each usage ping
+const SB_VERSION='15.68.38';   // keep in sync with the @version header; recorded on each usage ping
 // (15.68.30) TO Fluid Load Rate (JPH) cap: a rate above this is a nonsense value (new KRB3 process) and shows as a dash; never used for planner math.
 const SB_FLOAD_RATE_MAX=1500;
 function sbFloadRateOk(v){return typeof v==='number'&&isFinite(v)&&v>0&&v<=SB_FLOAD_RATE_MAX;}
@@ -13447,8 +13447,61 @@ function sbEosCplhMirrorSync(){
         document.querySelectorAll('.eos-bridge-mirror').forEach(m=>{
             const src=document.getElementById(m.getAttribute('data-src'));
             m.textContent=src?String(src.value||''):'';
+            const ac=m.nextElementSibling;   // (15.68.38) the Edit-or-delete / Clear controls show only while the copy has text
+            if(ac&&ac.classList&&ac.classList.contains('eos-bridge-mirror-actions'))ac.style.display=m.textContent.trim()?'flex':'none';
         });
     }catch(e){}
+}
+// (15.68.38) Owner report: an old note shown in Shift Accuracy could not be deleted (the copy is read-only; the
+// text lives in the lower IB TOTAL / DA TOTAL / THROUGHPUT box). The copy now has "Edit or delete below"
+// (jumps to and focuses that box) and "Clear" (empties it). The old top keys are merged ONCE per browser
+// profile (flag below); afterwards they are only ever deleted, never read, so nothing can bring them back.
+const SB_EOS_CPLH_RETIRED_KEY='syncboard_eos_cplh_retired_v1';
+const SB_EOS_CPLH_ROWNAME={'IB CPLH':'IB TOTAL','DA CPLH':'DA TOTAL','Site CPLH':'THROUGHPUT'};
+function sbEosCplhTitle(label){return 'Edit this note in the '+(SB_EOS_CPLH_ROWNAME[label]||'row')+' row below. This box only shows it.';}
+function sbEosCplhActionsHTML(cb,label){
+    const bs='font-size:10px;line-height:1.2;padding:1px 6px;background:#fff;color:#1a1a1a;border:1px solid #555;border-radius:3px;cursor:pointer;';
+    const nm=SB_EOS_CPLH_ROWNAME[label]||'row';
+    return `<div class="eos-bridge-mirror-actions" style="display:none;gap:6px;align-items:center;margin-top:2px;"><button type="button" class="eos-bridge-jump" data-low="${cb.low}" title="Go to the ${nm} row below" aria-label="Edit or delete this note in the ${nm} row below" style="${bs}text-decoration:underline;">Edit or delete below</button><button type="button" class="eos-bridge-clear" data-low="${cb.low}" title="Clear this note (empties the ${nm} box below)" aria-label="Clear this note from the ${nm} row below" style="${bs}">Clear</button></div>`;
+}
+// Runs at every render. First time in this browser profile: merge old top text into the lower box (once) and
+// set the flag. Every later time: only delete old top keys (never read), so a cleared lower box stays cleared.
+function sbEosCplhMigrate(s){
+    let first=false;
+    try{first=localStorage.getItem(SB_EOS_CPLH_RETIRED_KEY)!=='1';}catch(e){}
+    if(first){
+        const ch=sbEosMergeCplhBridges(s);
+        try{localStorage.setItem(SB_EOS_CPLH_RETIRED_KEY,'1');}catch(e){}
+        return ch;
+    }
+    let ch=false;
+    Object.keys(SB_EOS_CPLH_BRIDGES).forEach(k=>{
+        const t=SB_EOS_CPLH_BRIDGES[k].top;
+        if(Object.prototype.hasOwnProperty.call(s,t)){delete s[t];ch=true;}
+    });
+    return ch;
+}
+function sbEosCplhJump(id){
+    try{
+        const el=document.getElementById(id);if(!el)return false;
+        try{el.scrollIntoView({block:'center',behavior:'smooth'});}catch(e){}
+        try{el.focus({preventScroll:true});}catch(e){}
+        const o=el.style.outline,oo=el.style.outlineOffset;
+        el.style.outline='3px solid #ff9800';el.style.outlineOffset='1px';
+        setTimeout(()=>{el.style.outline=o;el.style.outlineOffset=oo;},1800);
+        return true;
+    }catch(e){return false;}
+}
+function sbEosCplhClear(id){
+    try{
+        const el=document.getElementById(id);if(!el)return false;
+        el.value='';
+        const d=loadSupport();d[id]='';saveSupport(d);
+        try{el.dispatchEvent(new Event('input',{bubbles:true}));}catch(e){}
+        sbEosCplhMirrorSync();
+        try{el.focus({preventScroll:true});}catch(e){}
+        return true;
+    }catch(e){return false;}
 }
 function sbAutoGrowAll(root){
     try{
@@ -14049,7 +14102,7 @@ function renderEOSWash(data){
         // (15.68.33) CPLH rows: the bridge is edited once, in the IB TOTAL / DA TOTAL / THROUGHPUT row below;
         // this cell is a read-only copy of that text.
         const cb=SB_EOS_CPLH_BRIDGES[label];
-        const bridgeCell=below?(cb?`<td><div class="eos-bridge-mirror" id="eos-bridge-mirror-${cb.key}" data-src="${cb.low}" title="Read-only copy. Edit this bridge in the ${label==='IB CPLH'?'INBOUND TOTAL':label==='DA CPLH'?'OUTBOUND TOTAL':'THROUGHPUT'} row below." style="min-height:38px;line-height:1.3;text-align:left;white-space:pre-wrap;word-wrap:break-word;background:#ffffcc;color:#000;border:1px solid #999;border-radius:3px;padding:2px 4px;box-sizing:border-box;width:100%;"></div></td>`:bridge('acc-'+slug(label))):'<td></td>';
+        const bridgeCell=below?(cb?`<td><div class="eos-bridge-mirror" id="eos-bridge-mirror-${cb.key}" data-src="${cb.low}" title="${sbEosCplhTitle(label)}" style="min-height:38px;line-height:1.3;text-align:left;white-space:pre-wrap;word-wrap:break-word;background:#ffffcc;color:#000;border:1px solid #999;border-radius:3px;padding:2px 4px;box-sizing:border-box;width:100%;"></div>${sbEosCplhActionsHTML(cb,label)}</td>`:bridge('acc-'+slug(label))):'<td></td>';
         return `<tr><td>${label}</td><td>${plan?fv(plan,dec):'\u2014'}</td><td>${act?fv(act,dec):'\u2014'}</td><td>${deltaCell}</td><td style="${bg(varc)}">${varc>0?varc.toFixed(1)+'%':'\u2014'}</td>${bridgeCell}</tr>`;
     };
     const accuracyHTML=`<section class="eoswash-section">
@@ -14206,7 +14259,8 @@ function renderEOSWash(data){
       const s0=loadSupport();
       if(staleIds.some(k=>Object.prototype.hasOwnProperty.call(s0,k))){staleIds.forEach(k=>{delete s0[k];});saveSupport(s0);} }
     // (15.68.33) Text saved in an old Shift Accuracy CPLH bridge box moves into the lower box (once).
-    { const s1=loadSupport(); if(sbEosMergeCplhBridges(s1))saveSupport(s1); }
+    // (15.68.38) merge once per profile (flag), afterwards only delete the old keys.
+    { const s1=loadSupport(); if(sbEosCplhMigrate(s1))saveSupport(s1); }
     const sup=loadSupport();
     content.querySelectorAll('.eos-manual').forEach(el=>{
         if(sup[el.id]!=null)el.value=sup[el.id];
@@ -14225,7 +14279,9 @@ function renderEOSWash(data){
     // wire the "+ Add PA" buttons.
     wireEosSafetyPas(document.getElementById('eos-safety-tbody'));
     // (15.68.33) Shift Accuracy CPLH bridge copies follow the lower boxes (restored text, then live typing).
-    Object.keys(SB_EOS_CPLH_BRIDGES).forEach(k=>{const el=document.getElementById(SB_EOS_CPLH_BRIDGES[k].low);if(el)el.addEventListener('input',sbEosCplhMirrorSync);});
+    Object.keys(SB_EOS_CPLH_BRIDGES).forEach(k=>{const el=document.getElementById(SB_EOS_CPLH_BRIDGES[k].low);if(el){el.addEventListener('input',sbEosCplhMirrorSync);el.addEventListener('change',sbEosCplhMirrorSync);}});
+    document.querySelectorAll('.eos-bridge-jump').forEach(b=>b.addEventListener('click',()=>sbEosCplhJump(b.getAttribute('data-low'))));
+    document.querySelectorAll('.eos-bridge-clear').forEach(b=>b.addEventListener('click',()=>sbEosCplhClear(b.getAttribute('data-low'))));
     sbEosCplhMirrorSync();
 
     // (15.47.0) Atlas Breakdown THRESHOLD + DPMO are read-only copies of the Sync-tab ICQA ATLAS
@@ -14489,6 +14545,7 @@ function sbFlattenControlsForCapture(capMap,cloneRoot,opts){
     // (15.68.33) The read-only CPLH bridge copies in Shift Accuracy are not captured (the Snip goes
     // through here too): each CPLH bridge shows once, from its box in the department / site section.
     cloneRoot.querySelectorAll('.eos-bridge-mirror').forEach(m=>{m.textContent='';m.style.setProperty('display','none','important');});
+    cloneRoot.querySelectorAll('.eos-bridge-mirror-actions').forEach(m=>{m.textContent='';m.style.setProperty('display','none','important');});
     // (15.65.0) Safety PXT: only the pasted image (the Snip goes through here too).
     if(typeof sbEosPxtPrepClone==='function')sbEosPxtPrepClone(cloneRoot);
 }
