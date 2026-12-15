@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDC Sync Board
 // @namespace    https://fclm-portal.amazon.com
-// @version      15.68.38
+// @version      15.68.42
 // @description  Full shift sync board dashboard on FCLM - IB/OB/Sort metrics, CPLH, Support Teams
 // @author       snodgtyl
 // @updateURL    https://raw.githubusercontent.com/Snodgtyl/Tampermonkey-scripts/main/SDCSyncBoard.user.js
@@ -264,6 +264,7 @@ const PROCESS_IDS = { stow:'1003035', palletStow:'1003041', pick:'1003065', sort
     // (packed+shipped) feed the Site CPLH volume numerator. Sites without this report -> 0 (hidden).
     obNtp:'1002991',   // Pack Multis
     obNtpS:'1002993',   // (15.68.29) Pack Singles (same report layout)
+    obBulk:'1003001',   // (15.68.39) Bulk picking path (Pick [1003001], function OrderPickVNA): cases picked + CPH, display only
     // TO (Transfer Out) loaded volume was split into two separate reports (line-item / process-id
     // changes). Fluid-load totes+cases now live under "TO Fluid Load" (toFluidLoad); pallet-loaded
     // cases live under "Transfer Out Dock" (toDock). loadedUnits = fluid-load jobs + dock pallet cases.
@@ -344,7 +345,7 @@ const FASTSTART_LOG_KEY='syncboard_fastStartLog_v1';
 // as the SOS / Fast Start posts (no Google, no third-party storage — Amazon-friendly). The URL is
 // baked in as the DEFAULT so tracking runs for every user with no Settings step; a Settings field
 // remains an optional per-browser override. Blank = tracking disabled. ---
-const SB_VERSION='15.68.38';   // keep in sync with the @version header; recorded on each usage ping
+const SB_VERSION='15.68.42';   // keep in sync with the @version header; recorded on each usage ping
 // (15.68.30) TO Fluid Load Rate (JPH) cap: a rate above this is a nonsense value (new KRB3 process) and shows as a dash; never used for planner math.
 const SB_FLOAD_RATE_MAX=1500;
 function sbFloadRateOk(v){return typeof v==='number'&&isFinite(v)&&v>0&&v<=SB_FLOAD_RATE_MAX;}
@@ -1300,14 +1301,25 @@ function parseObNtp(html){
     if(tr){
         const g=sbFnReadRow(tr),pick=(re)=>{let i=-1;g.labels.forEach((lab,k)=>{if(i<0&&sbFnColRole(lab)==='jobs'&&re.test(lab))i=k;});return i<0||isNaN(g.nums[i])?null:Math.round(g.nums[i]);};
         const gp=pick(PK),gs=pick(SH);
-        if(gp!=null&&gp!==packed)console.warn('[SB-OBNTP] Scan Verify Large jobs '+packed+' differ from the report grand total ItemPacked jobs '+gp);
+        if(false&&gp!=null&&gp!==packed)console.warn('[SB-OBNTP] Scan Verify Large jobs '+packed+' differ from the report grand total ItemPacked jobs '+gp);
         if(gs!=null&&gs!==shipped)console.warn('[SB-OBNTP] Scan Packages jobs '+shipped+' differ from the report grand total ItemShipped jobs '+gs);
-        if(sv==null&&sp==null){if(gp!=null)packed=gp;if(gs!=null)shipped=gs;}   // no per-function table: the grand total jobs by header
+        if(sv==null&&sp==null){if(gp!=null)packed=gp;if(gs!=null)shipped=gs;}else{if(gp!=null)packed=gp;if(gs!=null)shipped=gs;}   // (15.68.41) the report's grand Total row (all functions) is authoritative; per-function only when it is missing   // no per-function table: the grand total jobs by header
         hours=g.roles.hours!=null?+g.roles.hours||0:0;
     }
-    const combined=packed+shipped;
+    const combined=Math.max(packed,shipped);   // (15.68.40) a package is packed then shipped: count it once (Multis 35 / Singles 19, not 70 / 38)
     if(combined>0||hours>0)dbg('[SB-OBNTP] packed(Scan Verify Large)='+packed+' shipped(Scan Packages)='+shipped+' combined='+combined+' hrs='+hours+' hc='+headcount);
     return{packed,shipped,combined,directHours:hours,rate:hours>0?combined/hours:0,headcount};
+}
+// (15.68.39) Bulk picking path (Pick [1003001], function OrderPickVNA). Display only (not in Site CPLH). Read from the report grand total
+// row BY HEADER: Jobs = cases picked (equals the Case UNIT column), JPH = cases per hour, Total Paid Hours = hours. Rate = jobs / hours so
+// it also holds when windows are summed; no hours -> 0 (the UI shows a dash). Sites without this report -> zeros (rows hide).
+function parseObBulk(html){
+    const {tr,headcount}=fnRollupTotalNums(html);
+    let jobs=0,hours=0,jph=0;
+    if(tr){const g=sbFnReadRow(tr).roles;jobs=g.jobs!=null?Math.round(+g.jobs||0):0;hours=g.hours!=null?+g.hours||0:0;jph=g.jph!=null?+g.jph||0:0;}
+    const rate=hours>0?jobs/hours:(jph>0?jph:0);
+    if(jobs>0||hours>0)dbg('[SB-OBBULK] cases='+jobs+' hrs='+hours+' jph='+jph+' hc='+headcount);
+    return{jobs,directHours:hours,jph,rate,headcount};
 }
 // "Transfer Out Dock" report (processId 1003022). Pallet-loaded cases for TO loaded volume.
 // tfoot Total numerics are [paidHours, Jobs, JPH, Case-UNIT, Case-UPH, Pallet-UNIT, Pallet-UPH]
@@ -1677,6 +1689,8 @@ async function fetchPeriod(site,startDate,sched,opt){
     // (15.68.16) History ICQA: the ICQA Function Rollup over this window (the report fetchIcqaDC reads for the
     // shift), only when asked for, so Get Data and every other caller fetch exactly what they did before.
     if(opt&&Array.isArray(opt.only)&&opt.only.indexOf('icqa')!==-1)urls.icqa=buildFnUrl(site,PROCESS_IDS.icqa,sDate,sh,sm,eDate,eh,em);
+    // (15.68.39) Bulk picking path: fetched only when asked for (opt.extra or opt.only), i.e. Get Data full/P1/P2/P3.
+    if(opt&&[opt.extra,opt.only].some(a=>Array.isArray(a)&&a.indexOf('obBulk')!==-1))urls.obBulk=buildFnUrl(site,PROCESS_IDS.obBulk,sDate,sh,sm,eDate,eh,em);
     // (15.68.17) Case Stow to Reserve (tracked only): fetched only when asked for (opt.extra or opt.only), i.e. the
     // Get Data full/P1/P2/P3 fetches and History. Hourly, EOS Wash and the Site CPLH window fetch what they did before.
     if(opt&&[opt.extra,opt.only].some(a=>Array.isArray(a)&&a.indexOf('caseStowReserve')!==-1))urls.caseStowReserve=buildFnUrl(site,PROCESS_IDS.caseStowReserve,sDate,sh,sm,eDate,eh,em);
@@ -1690,16 +1704,16 @@ async function fetchPeriod(site,startDate,sched,opt){
     const res={};
     // Dispatch each report to its parser. PPR uses parsePPR; the split TO reports use their own
     // parsers; everything else (incl. each sort_* path) uses the generic fn-rollup parser.
-    const parseFor=(k,h)=>{if(k==='ppr')return parsePPR(h);if(k==='toFluidLoad')return parseToFluidLoad(h);if(k==='toDock')return parseToDock(h);if(k==='palletizeTote')return parsePalletizeTote(h);if(k==='obNtp'||k==='obNtpS')return parseObNtp(h);if(k==='icqa')return calcDCPercent(h);if(k==='caseStowReserve')return parseCaseStowReserve(h);if(k==='adminHr')return parseAdminHrHours(h);if(k==='tld')return parseTldHours(h);if(TRR[k]!==undefined)return{train:sbFnAllFunctionHours(h)};
+    const parseFor=(k,h)=>{if(k==='ppr')return parsePPR(h);if(k==='toFluidLoad')return parseToFluidLoad(h);if(k==='toDock')return parseToDock(h);if(k==='palletizeTote')return parsePalletizeTote(h);if(k==='obNtp'||k==='obNtpS')return parseObNtp(h);if(k==='obBulk')return parseObBulk(h);if(k==='icqa')return calcDCPercent(h);if(k==='caseStowReserve')return parseCaseStowReserve(h);if(k==='adminHr')return parseAdminHrHours(h);if(k==='tld')return parseTldHours(h);if(TRR[k]!==undefined)return{train:sbFnAllFunctionHours(h)};
         if(k==='sort_rcSortSupport'){const base=parseFnRollup(h);base.totes=parseToteWrangled(h);return base;}
         return parseFnRollup(h);};
-    const emptyFor=(k)=>{if(k==='caseStowReserve')return{jobs:null};if(k==='icqa')return{dcHours:0,totalHours:0,pct:0};if(k==='ppr')return{ibPlannedHrs:0,ibActualHrs:0,obPlannedHrs:0,obActualHrs:0,daTransferHrs:0,daTransferPlan:0,caseStowReserveHrs:0,throughputVol:0,throughputHrs:0,totHrs:0};if(k==='toFluidLoad')return{jobs:0,caseUnits:0,eachUnits:0,jph:0,fluidToteUnits:0,directHours:0,headcount:0};if(k==='toDock')return{caseUnits:0,palletUnits:0,jobs:0,directHours:0,headcount:0};if(k==='palletizeTote')return{jobs:0,directHours:0,headcount:0};if(k==='obNtp'||k==='obNtpS')return{packed:0,shipped:0,combined:0,directHours:0,rate:0,headcount:0};return{totalUnits:0,directHours:0,rate:0,headcount:0};};
+    const emptyFor=(k)=>{if(k==='caseStowReserve')return{jobs:null};if(k==='obBulk')return{jobs:0,directHours:0,jph:0,rate:0,headcount:0};if(k==='icqa')return{dcHours:0,totalHours:0,pct:0};if(k==='ppr')return{ibPlannedHrs:0,ibActualHrs:0,obPlannedHrs:0,obActualHrs:0,daTransferHrs:0,daTransferPlan:0,caseStowReserveHrs:0,throughputVol:0,throughputHrs:0,totHrs:0};if(k==='toFluidLoad')return{jobs:0,caseUnits:0,eachUnits:0,jph:0,fluidToteUnits:0,directHours:0,headcount:0};if(k==='toDock')return{caseUnits:0,palletUnits:0,jobs:0,directHours:0,headcount:0};if(k==='palletizeTote')return{jobs:0,directHours:0,headcount:0};if(k==='obNtp'||k==='obNtpS')return{packed:0,shipped:0,combined:0,directHours:0,rate:0,headcount:0};return{totalUnits:0,directHours:0,rate:0,headcount:0};};
     await Promise.all(Object.entries(urls).map(async([k,u])=>{try{const h=await (opt&&opt.get?opt.get(k,u):fetchHTML(u));res[k]=parseFor(k,h);if(opt&&Array.isArray(opt.trainOf)&&opt.trainOf.indexOf(k)!==-1){try{res[k].train=sbFnAllFunctionHours(h);}catch(te){}}if(opt&&Array.isArray(opt.lcRows)&&opt.lcRows.indexOf(k)!==-1){try{res[k].lcRows=sbParseFnAssocRows(h);}catch(pe){res[k].lcRows=null;}}}catch(e){console.warn('[SB]',k,e.message);res[k]=emptyFor(k);if(opt&&opt.fail)opt.fail.push(k);if(opt&&opt.failInfo){const pid=(/processId=(\d+)/.exec(u)||[])[1]||(/processPathRollup/.test(u)?'PPR':'?'),why=(e&&e.message)||String(e);opt.failInfo.push({k,pid,reason:why,tag:opt.tag||''});console.warn('[SB-HIST] report failed: shift='+(opt.tag||'')+' report='+k+' processId='+pid+' reason='+why);}}}));
     // (15.68.29) Pack Multis + Pack Singles -> one res.obNtp. A failed one counts as zeros (its failure is in opt.fail) and does
     // not break the other. packed / shipped / combined / hours / headcount are the sums every consumer already reads.
     if(res.obNtpS){
         const M=res.obNtp||{},S=res.obNtpS||{};
-        const h=(M.directHours||0)+(S.directHours||0),cmb=(M.packed||0)+(M.shipped||0)+(S.packed||0)+(S.shipped||0);
+        const h=(M.directHours||0)+(S.directHours||0),cmb=Math.max(M.packed||0,M.shipped||0)+Math.max(S.packed||0,S.shipped||0);   // (15.68.40) each package once
         res.obNtp={mPacked:M.packed||0,mShipped:M.shipped||0,sPacked:S.packed||0,sShipped:S.shipped||0,packed:(M.packed||0)+(S.packed||0),shipped:(M.shipped||0)+(S.shipped||0),
             combined:cmb,directHours:h,rate:h>0?cmb/h:0,headcount:(M.headcount||0)+(S.headcount||0)};
     }
@@ -3175,7 +3189,7 @@ function sbPtTeardown(){try{if(sbPtApi)sbPtApi.abort();}catch(e){}sbPtApi=null;}
 // Snip: keep the white-on-color table headers and the red / green / blue text readable under the Snip text-color rule.
 const SB_PT_SNIP_CSS='#sb-root #tab-prodtime [style*="color:#fff"]{color:#fff !important;}#sb-root #tab-prodtime [style*="color:#D13212"]{color:#D13212 !important;}#sb-root #tab-prodtime [style*="color:#067D62"]{color:#067D62 !important;}#sb-root #tab-prodtime [style*="color:#146EB4"]{color:#146EB4 !important;}';
 
-const SB_CSR_OPT={extra:['caseStowReserve']};   // (15.68.17)
+const SB_CSR_OPT={extra:['caseStowReserve','obBulk']};   // (15.68.17)
 async function fetchAllData(config){
     const site=config.site,sched=config.shiftType==='Nights'?config.nights:config.days,{startDate}=getShiftDates(config);
     setStatus('Fetching all periods...');const sbAllTick=sbProgressTick(8,(n,t)=>{const el=document.getElementById('last-update');if(el&&/^Fetching all periods/.test(el.textContent))el.textContent='Fetching all periods... '+n+'/'+t;});   // (15.68.8) V4
@@ -3794,7 +3808,7 @@ function sbRunPerfectMileDiotCollector(){
                 const tabs=tabEls();
                 const tab=findTab(tabs);
                 if(tab)seenTab=true;
-                if(!onDashboard(tabs)){tag('Sync Board: dashboard not matched \u2014 open the SDC Quality dashboard',AMBER);busy=false;return;}
+                if(!onDashboard(tabs)){busy=false;return;}   // (15.68.42) silent on other PerfectMile pages: no orange banner
                 if(!tab){if(!missLogged){missLogged=true;log('DIOT tab not found yet');}tag('Sync Board: DIOT tab not found',AMBER);busy=false;return;}
                 // (15.68.4) Select the DIOT tab, retrying up to 5 scans if the SPA ignored the click
                 // (handlers not attached yet). Never fights a user who picked another tab.
@@ -8404,6 +8418,8 @@ function processData(raw){
             // TO Fluid Load Rate (JPH) straight from the TO Fluid Load report tfoot (processId
             // 01785143661476). Per-period = that window's JPH; full = whole-shift JPH. Display row.
             fluidLoadRate:(toFluid.jph||0),
+            // (15.68.39) Bulk picking path (Pick 1003001): cases picked, hours, CPH. Display only.
+            bulkCases:(d.obBulk&&d.obBulk.jobs)||0,bulkHours:(d.obBulk&&d.obBulk.directHours)||0,bulkRate:(d.obBulk&&d.obBulk.rate)||0,
             pprPlannedHrs:daPlan,pprActualHrs:daHrs,
             pctToOP:daPlan>0?(daHrs/daPlan)*100:0};
         // Sort now aggregates RC-sort paths (see aggregateSort): totalUnits = throughput units,
@@ -8488,7 +8504,7 @@ function blankFuturePeriods(config){
     keys.forEach((pk,idx)=>{
         if(!hasPeriodStarted(periods[idx],config)){
             const prefixes=['ib-sync-','ib-stow-','ib-cases-','ib-pallets-','ib-palletcases-','ib-csr-','ib-cti-','ib-rate-','ib-density-','ib-dhrs-','ib-dpct-','ib-ihrs-','ib-ipct-','ib-thrs-','ib-cplh-','ib-op-',
-                'ob-sync-','ob-pick-','ob-cases-','ob-rate-','ob-density-','ob-loadp-','ob-floadrate-','ob-palletloaded-','ob-dhrs-','ob-dpct-','ob-ihrs-','ob-ipct-','ob-thrs-','ob-cplh-','ob-op-',
+                'ob-sync-','ob-pick-','ob-cases-','ob-rate-','ob-density-','ob-loadp-','ob-floadrate-','ob-bulkcases-','ob-bulkrate-','ob-palletloaded-','ob-dhrs-','ob-dpct-','ob-ihrs-','ob-ipct-','ob-thrs-','ob-cplh-','ob-op-',
                 'sort-total-','sort-units-','sort-rate-','sort-dhrs-',
                 'obntp-packed-','obntp-shipped-','obntp-mpacked-','obntp-mshipped-','obntp-spacked-','obntp-sshipped-','obntp-combined-','obntp-hrs-','obntp-rate-'];
             prefixes.forEach(pre=>{const el=document.getElementById(pre+pk);if(el){el.textContent='';el.style.background='';}});
@@ -8568,6 +8584,9 @@ function renderOB(m){
     const load2=p2.periodLoaded!=null?p2.periodLoaded:p2.loadedUnits;
     const load3=p3.periodLoaded!=null?p3.periodLoaded:p3.loadedUnits;
     setEl('ob-loadp-p1',fmt(load1));setEl('ob-loadp-p2',fmt(load2));setEl('ob-loadp-p3',fmt(load3));setEl('ob-loadp-total',fmt(f.loadedUnits));
+    // (15.68.39) Bulk picking path: cases picked + cases per hour (report Jobs / JPH). Rows hide when the site has no bulk pick data.
+    {const br=document.getElementById('ob-bulk-row'),br2=document.getElementById('ob-bulkrate-row'),has=(f.bulkCases||0)>0||(f.bulkHours||0)>0;if(br)br.style.display=has?'':'none';if(br2)br2.style.display=has?'':'none';
+    if(has){const rv=v=>v>0?fmt(v,1):'\u2014';[['p1',p1],['p2',p2],['p3',p3],['total',f]].forEach(([k,o])=>{setEl('ob-bulkcases-'+k,fmt(o.bulkCases||0));setEl('ob-bulkrate-'+k,rv(o.bulkRate));});}}
     // TO Fluid Load Rate (JPH): per-period from each window's fluidLoadRate; Total = full-shift.
     {const fr=v=>sbFloadRateOk(v)?fmt(v,1):'\u2014';setEl('ob-floadrate-p1',fr(p1.fluidLoadRate));setEl('ob-floadrate-p2',fr(p2.fluidLoadRate));setEl('ob-floadrate-p3',fr(p3.fluidLoadRate));setEl('ob-floadrate-total',fr(f.fluidLoadRate));}   // (15.68.15) no hours -> \u2014
     // Conditional format Loaded per Period cells vs targets (per-period target = goal / #periods)
@@ -9268,6 +9287,7 @@ const SB_GLOSSARY=Object.freeze({
     RSR:'RSR = Receive Rate: IDRT jobs per hour (JPH) from the FCLM function rollup',
     CTI:'CTI / PTI = Case Transfer In / Pallet Transfer In',
     JPH:'JPH = jobs per hour',
+    CPH:'CPH = cases per hour (cases picked / paid hours)',
     UPH:'UPH = units per hour',
     DA:'DA = the outbound department on this board (Transfer Out pick and dock load)',
     DPMO:'DPMO = defects per million opportunities',
@@ -9455,6 +9475,8 @@ function buildHTML(){return `
 <tr><td>Density <span style="margin-left:20px;font-size:11px;background:#fff3e0;color:#e65100;padding:2px 8px;border-radius:4px;font-weight:700;"${sbGlossTip('LP')}>LP Target = <span id="lp-ob-density-display">\u2014</span></span></td><td id="ob-density-p1">\u2014</td><td id="ob-density-p2">\u2014</td><td id="ob-density-p3">\u2014</td><td id="ob-density-total">\u2014</td></tr>
 <tr><td>Loaded per Period</td><td id="ob-loadp-p1">0</td><td id="ob-loadp-p2">0</td><td id="ob-loadp-p3">0</td><td id="ob-loadp-total">0</td></tr>
 <tr class="row-rate"><td${sbGlossTip('JPH')}>TO Fluid Load Rate (JPH)</td><td id="ob-floadrate-p1">\u2014</td><td id="ob-floadrate-p2">\u2014</td><td id="ob-floadrate-p3">\u2014</td><td id="ob-floadrate-total">\u2014</td></tr>
+<tr id="ob-bulk-row" style="display:none;"><td>Bulk Pick \u2013 Cases Picked</td><td id="ob-bulkcases-p1">0</td><td id="ob-bulkcases-p2">0</td><td id="ob-bulkcases-p3">0</td><td id="ob-bulkcases-total">0</td></tr>
+<tr id="ob-bulkrate-row" class="row-rate" style="display:none;"><td${sbGlossTip('CPH')}>Bulk Pick Rate (CPH)</td><td id="ob-bulkrate-p1">\u2014</td><td id="ob-bulkrate-p2">\u2014</td><td id="ob-bulkrate-p3">\u2014</td><td id="ob-bulkrate-total">\u2014</td></tr>
 <tr><td>Palletized Cases Loaded</td><td id="ob-palletloaded-p1">0</td><td id="ob-palletloaded-p2">0</td><td id="ob-palletloaded-p3">0</td><td id="ob-palletloaded-total">0</td></tr>
 <tr id="ob-totesloaded-row" style="display:none;"><td>Totes Loaded <span style="font-size:9px;color:#888;">(Fluid + Palletize)</span></td><td id="ob-totesloaded-p1">0</td><td id="ob-totesloaded-p2">0</td><td id="ob-totesloaded-p3">0</td><td id="ob-totesloaded-total">0</td></tr>
 <tr><td>Direct Hours</td><td id="ob-dhrs-p1">0</td><td id="ob-dhrs-p2">0</td><td id="ob-dhrs-p3">0</td><td id="ob-dhrs-total">0</td></tr>
@@ -9479,9 +9501,9 @@ function buildHTML(){return `
 <table class="metrics-table"><thead><tr><th></th><th>P1</th><th>P2</th><th>P3</th><th>Total</th></tr></thead><tbody>
 <tr><td>Multis \u2013 Scan Verify Large <span style="font-size:9px;color:#888;">(packed)</span></td><td id="obntp-mpacked-p1">0</td><td id="obntp-mpacked-p2">0</td><td id="obntp-mpacked-p3">0</td><td id="obntp-mpacked-total">0</td></tr>
 <tr><td>Multis \u2013 Scan Packages <span style="font-size:9px;color:#888;">(shipped)</span></td><td id="obntp-mshipped-p1">0</td><td id="obntp-mshipped-p2">0</td><td id="obntp-mshipped-p3">0</td><td id="obntp-mshipped-total">0</td></tr>
-<tr><td>Singles \u2013 Scan Verify Large <span style="font-size:9px;color:#888;">(packed)</span></td><td id="obntp-spacked-p1">0</td><td id="obntp-spacked-p2">0</td><td id="obntp-spacked-p3">0</td><td id="obntp-spacked-total">0</td></tr>
+<tr><td>Singles \u2013 Scan Verify + Verify Large <span style="font-size:9px;color:#888;">(packed)</span></td><td id="obntp-spacked-p1">0</td><td id="obntp-spacked-p2">0</td><td id="obntp-spacked-p3">0</td><td id="obntp-spacked-total">0</td></tr>
 <tr><td>Singles \u2013 Scan Packages <span style="font-size:9px;color:#888;">(shipped)</span></td><td id="obntp-sshipped-p1">0</td><td id="obntp-sshipped-p2">0</td><td id="obntp-sshipped-p3">0</td><td id="obntp-sshipped-total">0</td></tr>
-<tr class="row-total"><td>Total Jobs <span style="font-size:9px;color:#888;">(Multis + Singles, packed + shipped)</span></td><td id="obntp-combined-p1">0</td><td id="obntp-combined-p2">0</td><td id="obntp-combined-p3">0</td><td id="obntp-combined-total">0</td></tr>
+<tr class="row-total"><td>Total Jobs <span style="font-size:9px;color:#888;">(Multis + Singles; packed or shipped, higher of the two, each package once)</span></td><td id="obntp-combined-p1">0</td><td id="obntp-combined-p2">0</td><td id="obntp-combined-p3">0</td><td id="obntp-combined-total">0</td></tr>
 <tr><td>Total Hours</td><td id="obntp-hrs-p1">0</td><td id="obntp-hrs-p2">0</td><td id="obntp-hrs-p3">0</td><td id="obntp-hrs-total">0</td></tr>
 <tr class="row-rate"><td${sbGlossTip('JPH')}>Rate (JPH)</td><td id="obntp-rate-p1">\u2014</td><td id="obntp-rate-p2">\u2014</td><td id="obntp-rate-p3">\u2014</td><td id="obntp-rate-total">\u2014</td></tr>
 </tbody></table></section>
