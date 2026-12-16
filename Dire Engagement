@@ -1,0 +1,1983 @@
+// ==UserScript==
+// @name         Durable DIRE Templates
+// @namespace    http://tampermonkey.net/
+// @version      2.1.1
+// @description  DIRE helper: on Durable it builds and fills the Beacon defect DIRE template; on the Beacon user profile it adds DIRE buttons that open the matching Durable page.
+// @author       snodgtyl
+// @match        https://durable.corp.amazon.com/*
+// @match        https://na.lighthouse.aqat.amazon.dev/*
+// @grant        none
+// @run-at       document-idle
+// ==/UserScript==
+/*
+ * DIRE helper v2.1.0 (one script, two independent parts; author: snodgtyl)
+ *
+ * The file keeps the name 'Durable DIRE Templates' and the same namespace so Tampermonkey updates the existing
+ * script in place. v2.0.0 merged the former separate 'Beacon DIRE Button' (v1.0.1) into it; v2.1.0 teaches the
+ * Beacon part the real AG Grid table (left-pinned group column plus center columns, row groups).
+ * There is no @noframes: the Beacon part needs frames allowed in case its table sits in an iframe. The Durable
+ * part therefore checks in code that it runs in the top frame only.
+ *
+ * Routing by location.hostname (any other host: nothing happens, no toast, no console line):
+ *   durable.corp.amazon.com        -> PART 1, Durable DIRE Templates (top frame only)
+ *       On /dire/engagements/ pages it builds the Beacon defect DIRE template from the KRB3 DIRE Coaching Guide.
+ *       On the choose_category page it shows no panel and only records which blue button you click. On the
+ *       engagement form page (/dire/engagements/engagement) it fills the empty details box (#engagement_body)
+ *       once per page load. It never submits, never touches #engaged_login, never steals focus and never
+ *       overwrites text already in the box.
+ *   na.lighthouse.aqat.amazon.dev  -> PART 2, Beacon DIRE Button (frame rule of v1.0.1)
+ *       On /beacon/ pages it adds DIRE buttons next to each associate and each defect row of the
+ *       Recursive Report Defects table. A click opens the matching Durable page in a new tab:
+ *         https://durable.corp.amazon.com/<SITE>/dire/engagements/engagement?category=<LABEL>&department=BEACON_DEFECTS
+ *       (one of the 11 blue buttons; an unknown label opens
+ *         https://durable.corp.amazon.com/<SITE>/dire/engagements/choose_category?department=BEACON_DEFECTS ).
+ *       Highest defect wins, DRIFT is skipped as an associate's top defect, ties show a small popover.
+ *       The 'DIRE?' pill bottom-right copies diagnostics. Part 1 then fills the template box of that page.
+ *
+ * Both parts are DOM only: no network requests, no Tampermonkey GM APIs, no cookies or tokens, no polling timers, and
+ * they share no state or names. The Beacon page's own API is never called.
+ */
+(function () {
+    'use strict';
+    var host = '';
+    try { host = String(location.hostname || ''); } catch (e) { host = ''; }
+    if (host === 'durable.corp.amazon.com') {
+        var isTop = false;
+        try { isTop = window.top === window.self; } catch (e) { isTop = false; }
+        if (!isTop) return;
+    } else if (host !== 'na.lighthouse.aqat.amazon.dev') {
+        return;
+    }
+    if (host === 'durable.corp.amazon.com') {
+// ===== PART 1: Durable DIRE Templates (durable.corp.amazon.com, top frame only) =====
+(function () {
+    'use strict';
+
+    var VERSION = '2.0.0';
+
+    // ------------------------------------------------------------------
+    // DATA. Edit the wording here; nothing else needs to change.
+    // Source: "KRB3 Beacon Defect Definitions - DIRE Coaching Guide" (Dec 8, 2026).
+    //   meaning  = text copied into the DIRE (associate-facing)
+    //   coaching = coaching tip copied into the DIRE
+    //   note     = shown in the panel only, never copied (internal guide notes)
+    // ------------------------------------------------------------------
+    var DEFECTS = {
+        STOWER_ITEM_MISPLACED: {
+            meaning: 'The stower scanned one bin but placed the item in a different bin. Beacon traced the misplaced item back to that stower.',
+            coaching: 'Scan the bin, confirm the bin label matches the screen, then stow into that same bin.',
+            note: ''
+        },
+        STOWED_WRONG_LOCATION: {
+            meaning: 'The item ended up in a location other than the one recorded.',
+            coaching: 'Same routine: one bin, one scan, one placement.',
+            note: 'Guide note (not copied): how this differs from STOWER_ITEM_MISPLACED is still being confirmed with the Beacon team.'
+        },
+        SCANNED_NOT_STOWED: {
+            meaning: 'The item was scanned into a bin but never physically placed there. The system shows it in the bin, but the bin is missing it.',
+            coaching: 'Finish each stow before scanning the next item. Never scan ahead.',
+            note: ''
+        },
+        STOWED_NOT_SCANNED: {
+            meaning: 'The item was placed in a bin without being scanned. It is physically there, but the system does not know about it.',
+            coaching: 'Every item is scanned before it leaves your hand.',
+            note: ''
+        },
+        STOW_FALSE_MOVE: {
+            meaning: 'The stow recorded an inventory move that did not match what physically happened.',
+            coaching: 'Confirm the move shown on screen matches what you actually did.',
+            note: ''
+        },
+        RECEIVE_WRONG_ASIN: {
+            meaning: 'The item was received under the wrong product ID, so the record does not match the physical item.',
+            coaching: 'Compare the item to the product shown on screen before confirming.',
+            note: ''
+        },
+        MIXED_PALLET: {
+            meaning: 'A receive error on a pallet holding more than one product.',
+            coaching: 'Separate the products and receive each one on its own.',
+            note: ''
+        },
+        MULTIPLE_SCANNABLE_BARCODE_ERROR: {
+            meaning: 'The item had more than one barcode and the wrong one was scanned.',
+            coaching: 'Scan the product barcode, not a shipping or outer label.',
+            note: ''
+        },
+        FALSE_PICK_SHORT: {
+            meaning: 'The picker marked an item short (not found), but it was in the bin.',
+            coaching: 'Search the whole bin, including behind and under other items, before marking short.',
+            note: ''
+        },
+        SCANNED_NOT_PICKED: {
+            meaning: 'The item was scanned as picked but left in the bin.',
+            coaching: 'Pull the item out first, then scan it.',
+            note: ''
+        },
+        PUTBACK_MISPLACED: {
+            meaning: 'An item being returned to stock was placed in the wrong location.',
+            coaching: 'Use the same scan-and-confirm routine as stow.',
+            note: 'Guide note (not copied): Beacon lists Putback as its own department.'
+        },
+        CYCLE_COUNT_FALSE_SHORT: {
+            meaning: 'The counter recorded fewer cases than the bin held, causing a false short adjustment.',
+            coaching: 'Count every case, including hidden ones, before submitting.',
+            note: 'Guide note (not copied): this is an ICQA label.'
+        },
+        PROBLEM_SOLVE_FALSE_SHORT: {
+            meaning: 'Problem Solve marked an item missing when it was actually there.',
+            coaching: 'Search the bin thoroughly before resolving as missing.',
+            note: ''
+        },
+        PROBLEM_SOLVE_ADDED_WRONG_ASIN: {
+            meaning: 'Problem Solve added an item to inventory under the wrong product ID.',
+            coaching: 'Check the product ID against the physical item before adding it.',
+            note: ''
+        },
+        DRIFT: {
+            meaning: '[Explain what the defect is.]',
+            coaching: '[Give a coaching tip.]',
+            note: 'DRIFT is an Environment label and is not caused by a specific associate. Do not use DRIFT as an associate\'s highest defect in a DIRE until the Beacon team confirms (see guide).'
+        }
+    };
+
+    var KEY_LABEL = 'dt_selected_label';
+    var KEY_EDIT = 'dt_text_edit';
+    var KEY_START = 'dt_start';
+    var KEY_END = 'dt_end';
+    var ROOT_ID = 'dt-root';
+    var BUTTON_SELECTOR = 'a, button, [role="button"], input[type="button"], input[type="submit"]';
+    var DATE_RE = /^\d{2}\/\d{2}\/\d{4}$/;
+    var CHOOSE_RE = /\/dire\/engagements\/choose_category\/?$/;
+    var FORM_RE = /\/dire\/engagements\/engagement\/?$/;
+    var BOX_ID = 'engagement_body';
+    var FILL_WINDOW_MS = 10000;
+    var TOAST_MS = 3000;
+
+    var LABELS = Object.keys(DEFECTS);
+
+    function dbg(msg) {
+        try { if (localStorage.getItem('dtDebug') === '1') console.log('[DireTemplates] ' + msg); } catch (e) { /* ignore */ }
+    }
+
+    // ---------------- pure helpers ----------------
+    function canonLabel(text) {
+        var s = String(text == null ? '' : text).replace(/\s+/g, ' ').trim().toUpperCase().replace(/[\s_]+/g, '_');
+        return Object.prototype.hasOwnProperty.call(DEFECTS, s) ? s : '';
+    }
+
+    function pad2(n) { return (n < 10 ? '0' : '') + n; }
+    function fmtDate(d) { return pad2(d.getMonth() + 1) + '/' + pad2(d.getDate()) + '/' + d.getFullYear(); }
+
+    // Prior full Sunday-Saturday week: end = most recent Saturday strictly before today.
+    function priorWeek(now) {
+        var back = now.getDay() === 6 ? 7 : now.getDay() + 1;
+        var end = new Date(now.getFullYear(), now.getMonth(), now.getDate() - back);
+        var start = new Date(end.getFullYear(), end.getMonth(), end.getDate() - 6);
+        return { start: fmtDate(start), end: fmtDate(end) };
+    }
+
+    function buildText(label, start, end) {
+        var d = DEFECTS[label];
+        if (!d) return '';
+        return 'Between ' + start + ' and ' + end + ', you had a total of [#] defects ([#]% of FC defects) in Beacon, with the majority being ' +
+            label + ' defects. Associates with 10 or more Beacon defects in a week receive quality coaching. ' +
+            d.meaning + ' ' + d.coaching + '\n\n' +
+            'Associate stated: "[Write what the associate says in their own words.]"';
+    }
+
+    function isEngagementsPage() {
+        return String(location.pathname || '').indexOf('/dire/engagements/') !== -1;
+    }
+
+    function isChoosePage() {
+        return CHOOSE_RE.test(String(location.pathname || ''));
+    }
+
+    function isFormPage() {
+        return FORM_RE.test(String(location.pathname || ''));
+    }
+
+    function queryParam(name) {
+        var q = String(location.search || '').replace(/^\?/, '');
+        if (!q) return '';
+        var parts = q.split('&');
+        for (var i = 0; i < parts.length; i++) {
+            var kv = parts[i].split('=');
+            var k = kv[0];
+            try { k = decodeURIComponent(k.replace(/\+/g, ' ')); } catch (e) { /* keep raw */ }
+            if (k === name) {
+                var v = kv.slice(1).join('=');
+                try { v = decodeURIComponent(v.replace(/\+/g, ' ')); } catch (e2) { /* keep raw */ }
+                return v;
+            }
+        }
+        return '';
+    }
+
+    function formBox() { return document.getElementById(BOX_ID); }
+
+    function fireEvent(node, type) {
+        try { node.dispatchEvent(new Event(type, { bubbles: true })); } catch (e) { /* ignore */ }
+    }
+
+    // Writes text with the native value setter (works with frameworks that track the value) and
+    // notifies listeners. Never focuses, selects or clicks anything.
+    function writeBox(box, text) {
+        var setter = null;
+        try {
+            var proto = typeof HTMLTextAreaElement === 'function' ? HTMLTextAreaElement.prototype : null;
+            var d = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+            setter = d && d.set;
+        } catch (e) { /* ignore */ }
+        if (setter) setter.call(box, text); else box.value = text;
+        fireEvent(box, 'input');
+        fireEvent(box, 'change');
+    }
+
+    function store(key, val) {
+        try { if (val === null) sessionStorage.removeItem(key); else sessionStorage.setItem(key, val); } catch (e) { /* ignore */ }
+    }
+    function load(key) {
+        try { return sessionStorage.getItem(key); } catch (e) { return null; }
+    }
+
+    // ---------------- page buttons ----------------
+    function labelOfElement(el) {
+        if (!el) return '';
+        var t = String(el.tagName || '').toUpperCase() === 'INPUT' ? el.value : el.textContent;
+        return canonLabel(t);
+    }
+
+    function findButtons() {
+        var all = document.querySelectorAll(BUTTON_SELECTOR);
+        var hits = [];
+        for (var i = 0; i < all.length; i++) {
+            if (root && root.contains(all[i])) continue;
+            if (labelOfElement(all[i])) hits.push(all[i]);
+        }
+        // keep only the innermost element when one match wraps another
+        return hits.filter(function (a) {
+            return !hits.some(function (b) { return b !== a && a.contains(b); });
+        });
+    }
+
+    function commonAncestor(els) {
+        var a = els[0].parentNode;
+        while (a) {
+            var ok = true;
+            for (var i = 0; i < els.length; i++) { if (!a.contains(els[i])) { ok = false; break; } }
+            if (ok) return a;
+            a = a.parentNode;
+        }
+        return null;
+    }
+
+    // ---------------- state ----------------
+    var st = { label: '', start: '', end: '', text: '', edited: false };
+    var root = null;
+    var ui = null;
+
+    function loadState() {
+        var def = priorWeek(new Date());
+        var s = load(KEY_START), e = load(KEY_END);
+        st.start = s && DATE_RE.test(s) ? s : def.start;
+        st.end = e && DATE_RE.test(e) ? e : def.end;
+        st.label = canonLabel(load(KEY_LABEL));
+        st.edited = false;
+        st.text = buildText(st.label, st.start, st.end);
+        var raw = load(KEY_EDIT);
+        if (raw && st.label) {
+            try {
+                var o = JSON.parse(raw);
+                if (o && o.label === st.label && typeof o.text === 'string') { st.text = o.text; st.edited = true; }
+            } catch (err) { /* ignore */ }
+        }
+    }
+
+    function saveEdit() {
+        if (st.edited && st.label) store(KEY_EDIT, JSON.stringify({ label: st.label, text: st.text }));
+        else store(KEY_EDIT, null);
+    }
+
+    function setLabel(label) {
+        if (!label || label === st.label) return;
+        st.label = label;
+        st.edited = false;
+        st.text = buildText(label, st.start, st.end);
+        store(KEY_LABEL, label);
+        saveEdit();
+        sync();
+    }
+
+    function setDates(start, end) {
+        var old = 'Between ' + st.start + ' and ' + st.end + ',';
+        var neu = 'Between ' + start + ' and ' + end + ',';
+        if (st.edited && st.text.indexOf(old) === 0) st.text = neu + st.text.slice(old.length);
+        else { st.text = buildText(st.label, start, end); st.edited = false; }
+        st.start = start;
+        st.end = end;
+        store(KEY_START, start);
+        store(KEY_END, end);
+        saveEdit();
+        sync();
+    }
+
+    function reset() {
+        var def = priorWeek(new Date());
+        st.start = def.start;
+        st.end = def.end;
+        st.edited = false;
+        st.text = buildText(st.label, st.start, st.end);
+        store(KEY_START, null);
+        store(KEY_END, null);
+        store(KEY_EDIT, null);
+        sync();
+    }
+
+    // ---------------- panel ----------------
+    function el(tag, css, text) {
+        var e = document.createElement(tag);
+        if (css) e.style.cssText = css;
+        if (text != null) e.textContent = text;
+        return e;
+    }
+
+    var FONT = 'font:13px/1.4 Arial,Helvetica,sans-serif;color:#222;';
+    var BTN_CSS = 'font:13px Arial,Helvetica,sans-serif;padding:4px 12px;border:1px solid #888;border-radius:3px;background:#f3f3f3;color:#222;cursor:pointer;';
+    var INPUT_CSS = 'font:13px Arial,Helvetica,sans-serif;padding:3px 5px;border:1px solid #aaa;border-radius:3px;background:#fff;color:#222;box-sizing:border-box;';
+
+    function buildPanel() {
+        var r = el('div', 'box-sizing:border-box;' + FONT);
+        r.id = ROOT_ID;
+
+        var tab = el('button', BTN_CSS + 'display:none;', 'DIRE template');
+        tab.setAttribute('type', 'button');
+        tab.setAttribute('aria-expanded', 'false');
+        tab.setAttribute('aria-controls', 'dt-card');
+
+        var card = el('div', 'background:#fff;border:1px solid #bbb;border-radius:4px;padding:10px 12px;box-sizing:border-box;' + FONT);
+        card.id = 'dt-card';
+
+        var title = el('div', 'font-weight:bold;margin-bottom:6px;', 'DIRE template');
+
+        var pickRow = el('div', 'margin-bottom:6px;');
+        var selId = 'dt-label';
+        var selLab = el('label', 'margin-right:6px;', 'Click a defect button above, or pick one here');
+        selLab.setAttribute('for', selId);
+        var sel = el('select', INPUT_CSS);
+        sel.id = selId;
+        var o0 = el('option', '', '- choose a defect -');
+        o0.value = '';
+        sel.appendChild(o0);
+        LABELS.forEach(function (l) { var o = el('option', '', l); o.value = l; sel.appendChild(o); });
+        pickRow.appendChild(selLab);
+        pickRow.appendChild(sel);
+
+        var note = el('div', 'margin-bottom:6px;color:#444;white-space:pre-wrap;');
+        note.setAttribute('aria-live', 'polite');
+
+        var dateRow = el('div', 'margin-bottom:6px;');
+        var sLab = el('label', 'margin-right:4px;', 'Start date');
+        sLab.setAttribute('for', 'dt-start');
+        var sIn = el('input', INPUT_CSS + 'width:96px;margin-right:12px;');
+        sIn.id = 'dt-start';
+        sIn.setAttribute('type', 'text');
+        sIn.setAttribute('placeholder', 'MM/DD/YYYY');
+        var eLab = el('label', 'margin-right:4px;', 'End date');
+        eLab.setAttribute('for', 'dt-end');
+        var eIn = el('input', INPUT_CSS + 'width:96px;');
+        eIn.id = 'dt-end';
+        eIn.setAttribute('type', 'text');
+        eIn.setAttribute('placeholder', 'MM/DD/YYYY');
+        dateRow.appendChild(sLab); dateRow.appendChild(sIn); dateRow.appendChild(eLab); dateRow.appendChild(eIn);
+
+        var taLab = el('label', 'display:block;margin-bottom:2px;', 'Template (editable)');
+        taLab.setAttribute('for', 'dt-text');
+        var ta = el('textarea', INPUT_CSS + 'width:100%;font-family:Arial,Helvetica,sans-serif;');
+        ta.id = 'dt-text';
+        ta.setAttribute('rows', '9');
+
+        var btnRow = el('div', 'margin-top:6px;');
+        var copy = el('button', BTN_CSS + 'margin-right:8px;', 'Copy');
+        copy.setAttribute('type', 'button');
+        copy.setAttribute('aria-live', 'polite');
+        var rst = el('button', BTN_CSS, 'Reset');
+        rst.setAttribute('type', 'button');
+        var fill = el('button', BTN_CSS + 'margin-left:8px;', 'Fill the form box');
+        fill.setAttribute('type', 'button');
+        var status = el('span', 'margin-left:8px;color:#444;');
+        status.setAttribute('aria-live', 'polite');
+        var conf = el('div', 'display:none;margin-top:6px;');
+        conf.setAttribute('role', 'group');
+        conf.setAttribute('aria-label', 'Replace the text in the form box?');
+        var confMsg = el('span', 'margin-right:8px;', 'The box already has text; replace it?');
+        var yes = el('button', BTN_CSS + 'margin-right:8px;', 'Replace');
+        yes.setAttribute('type', 'button');
+        var no = el('button', BTN_CSS, 'Cancel');
+        no.setAttribute('type', 'button');
+        conf.appendChild(confMsg); conf.appendChild(yes); conf.appendChild(no);
+        btnRow.appendChild(copy); btnRow.appendChild(rst); btnRow.appendChild(fill); btnRow.appendChild(status); btnRow.appendChild(conf);
+
+        [title, pickRow, note, dateRow, taLab, ta, btnRow].forEach(function (c) { card.appendChild(c); });
+        r.appendChild(tab);
+        r.appendChild(card);
+
+        var u = { root: r, tab: tab, card: card, sel: sel, note: note, sIn: sIn, eIn: eIn, ta: ta, copy: copy, rst: rst, fill: fill, status: status, conf: conf, open: false, mode: '' };
+
+        sel.addEventListener('change', function () {
+            if (sel.value) setLabel(sel.value);
+        });
+        function dateChanged() {
+            var s = sIn.value.trim(), e = eIn.value.trim();
+            var ok = DATE_RE.test(s) && DATE_RE.test(e);
+            sIn.setAttribute('aria-invalid', DATE_RE.test(s) ? 'false' : 'true');
+            eIn.setAttribute('aria-invalid', DATE_RE.test(e) ? 'false' : 'true');
+            if (ok) setDates(s, e);
+        }
+        sIn.addEventListener('change', dateChanged);
+        eIn.addEventListener('change', dateChanged);
+        ta.addEventListener('input', function () {
+            st.text = ta.value;
+            st.edited = !!st.label;
+            saveEdit();
+        });
+        copy.addEventListener('click', function () { copyText(ta.value); });
+        rst.addEventListener('click', reset);
+        fill.addEventListener('click', function () {
+            conf.style.display = 'none';
+            var box = formBox();
+            if (!box) { status.textContent = 'No form box on this page.'; return; }
+            if (!ta.value.trim()) { status.textContent = 'Pick a defect first.'; return; }
+            if (String(box.value || '').trim() === '') { writeBox(box, ta.value); status.textContent = 'Form box filled.'; return; }
+            status.textContent = '';
+            conf.style.display = 'block';
+        });
+        yes.addEventListener('click', function () {
+            var box = formBox();
+            conf.style.display = 'none';
+            if (!box) { status.textContent = 'No form box on this page.'; return; }
+            writeBox(box, ta.value);
+            status.textContent = 'Form box replaced.';
+        });
+        no.addEventListener('click', function () { conf.style.display = 'none'; status.textContent = 'Form box left as it was.'; });
+        tab.addEventListener('click', function () { u.open = !u.open; applyMode(); });
+        return u;
+    }
+
+    function applyMode() {
+        if (!ui) return;
+        var floating = ui.mode === 'float';
+        ui.root.style.cssText = floating
+            ? 'box-sizing:border-box;position:fixed;right:12px;bottom:12px;z-index:2147483000;max-width:calc(100vw - 24px);width:480px;text-align:left;' + FONT
+            : 'box-sizing:border-box;display:block;width:100%;max-width:900px;margin:16px 0;clear:both;text-align:left;' + FONT;
+        ui.tab.style.display = floating ? 'block' : 'none';
+        ui.tab.style.marginLeft = 'auto';
+        ui.tab.setAttribute('aria-expanded', floating && ui.open ? 'true' : 'false');
+        ui.card.style.display = !floating || ui.open ? 'block' : 'none';
+        ui.card.style.boxShadow = floating ? '0 2px 8px rgba(0,0,0,0.25)' : 'none';
+        ui.card.style.marginTop = floating ? '4px' : '0';
+    }
+
+    function sync() {
+        if (!ui) return;
+        ui.sel.value = st.label;
+        ui.sIn.value = st.start;
+        ui.eIn.value = st.end;
+        ui.ta.value = st.text;
+        var d = DEFECTS[st.label];
+        var lines = [];
+        if (!d) lines.push('No defect selected yet.');
+        else {
+            if (d.coaching.charAt(0) !== '[') lines.push('Coaching focus: ' + d.coaching);
+            if (d.note) lines.push(d.note);
+        }
+        ui.note.textContent = lines.join('\n');
+        ui.tab.textContent = st.label ? 'DIRE template: ' + st.label : 'DIRE template';
+    }
+
+    function copyText(text) {
+        var btn = ui.copy;
+        function flash(msg) {
+            btn.textContent = msg;
+            setTimeout(function () { btn.textContent = 'Copy'; }, 2000);
+        }
+        function fallback() {
+            try {
+                var t = document.createElement('textarea');
+                t.value = text;
+                t.setAttribute('readonly', '');
+                t.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+                document.body.appendChild(t);
+                t.select();
+                var ok = document.execCommand('copy');
+                t.remove();
+                btn.focus();
+                return !!ok;
+            } catch (e) { return false; }
+        }
+        function done() { flash('Copied'); }
+        function fail() { ui.ta.select(); flash('Press Ctrl+C'); }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            try {
+                navigator.clipboard.writeText(text).then(done, function () { if (fallback()) done(); else fail(); });
+                return;
+            } catch (e) { /* fall through */ }
+        }
+        if (fallback()) done(); else fail();
+    }
+
+    // ---------------- attach ----------------
+    function ensure() {
+        if (!isEngagementsPage() || isChoosePage()) {
+            if (root && root.isConnected) root.remove();
+            return;
+        }
+        var dups = document.querySelectorAll('[id="' + ROOT_ID + '"]');
+        for (var i = 0; i < dups.length; i++) { if (dups[i] !== root) dups[i].remove(); }
+        if (!root) { ui = buildPanel(); root = ui.root; sync(); }
+        var btns = findButtons();
+        var grid = btns.length ? commonAncestor(btns) : null;
+        if (grid && (grid === document.body || grid === document.documentElement)) grid = null;
+        for (var p = grid; p; p = p.parentNode) { if (String(p.tagName).toUpperCase() === 'FORM') { grid = null; break; } }
+        var mode = grid ? 'inline' : 'float';
+        if (root.isConnected && ui.mode === mode && (mode === 'float' || (grid.nextSibling === root))) return;
+        ui.mode = mode;
+        applyMode();
+        if (mode === 'inline') grid.parentNode.insertBefore(root, grid.nextSibling);
+        else document.body.appendChild(root);
+        dbg('panel placed: ' + mode);
+    }
+
+    // Fallback when the visible text does not match: the link's own ?category= value.
+    function hrefLabel(node) {
+        var h = node && node.getAttribute ? node.getAttribute('href') : null;
+        var m = h ? /[?&]category=([^&#]*)/.exec(h) : null;
+        if (!m) return '';
+        var v = m[1];
+        try { v = decodeURIComponent(v.replace(/\+/g, ' ')); } catch (err) { /* keep raw */ }
+        return canonLabel(v);
+    }
+
+    function onClick(e) {
+        if (root && root.contains(e.target)) return;
+        var node = e.target, i = 0, label = '';
+        while (node && i < 6 && !label) { label = labelOfElement(node) || hrefLabel(node); node = node.parentElement; i++; }
+        if (!label) return;
+        // record only; the page's own handler still runs
+        setLabel(label);
+        dbg('recorded ' + label);
+    }
+
+    // ---------------- form auto-fill ----------------
+    var filled = false;
+
+    function formLabelRaw() {
+        var raw = queryParam('category');
+        if (!raw) { var h = document.getElementById('category'); raw = h ? String(h.value || '') : ''; }
+        if (!raw) raw = load(KEY_LABEL) || '';
+        return raw;
+    }
+
+    function showToast() {
+        var t = el('div', 'position:fixed;left:12px;bottom:12px;z-index:2147483000;max-width:360px;padding:8px 12px;background:#fff;border:1px solid #888;border-radius:4px;box-shadow:0 2px 8px rgba(0,0,0,0.25);text-align:left;' + FONT,
+            'Template filled in. Fill in the [#] numbers and the associate quote.');
+        t.setAttribute('role', 'status');
+        t.setAttribute('aria-live', 'polite');
+        document.body.appendChild(t);
+        setTimeout(function () { t.remove(); }, TOAST_MS);
+    }
+
+    // Returns true when finished (no more attempts needed).
+    function tryFill() {
+        if (filled) return true;
+        var box = formBox();
+        if (!box) return false;
+        filled = true;
+        var raw = formLabelRaw();
+        var label = canonLabel(raw);
+        if (!label) { console.log('[DireTemplates] form: no template (label=' + (raw || 'none') + ')'); return true; }
+        if (String(box.value || '').trim() !== '') { dbg('form box already has text; left as is'); return true; }
+        setLabel(label); // aligns the panel; keeps the saved edit when it is for this same label
+        var text = st.text && st.text.trim() ? st.text : buildText(label, st.start, st.end);
+        writeBox(box, text);
+        showToast();
+        console.log('[DireTemplates] form filled: ' + label);
+        return true;
+    }
+
+    function startFill() {
+        if (tryFill()) return;
+        var obs = new MutationObserver(function () { if (tryFill()) obs.disconnect(); });
+        obs.observe(document.body, { childList: true, subtree: true });
+        setTimeout(function () {
+            obs.disconnect();
+            if (!filled) { filled = true; console.log('[DireTemplates] form: no template (label=' + (formLabelRaw() || 'none') + ')'); }
+        }, FILL_WINDOW_MS);
+    }
+
+    // ---------------- start ----------------
+    var engagements = isEngagementsPage();
+    var count = 0;
+    if (engagements) {
+        loadState();
+        count = findButtons().length;
+    }
+    console.log('[DireTemplates] v' + VERSION + ' loaded (engagements page: ' + (engagements ? 'yes' : 'no') + ', buttons found: ' + count + ')');
+    if (!engagements) return;
+
+    document.addEventListener('click', onClick, true);
+    ensure();
+    if (isFormPage()) startFill();
+
+    var pending = false;
+    new MutationObserver(function () {
+        if (pending) return;
+        pending = true;
+        setTimeout(function () { pending = false; ensure(); }, 250);
+    }).observe(document.body, { childList: true, subtree: true });
+
+    if (typeof __DT_TEST__ === 'object' && __DT_TEST__) {
+        __DT_TEST__.api = { canonLabel: canonLabel, priorWeek: priorWeek, buildText: buildText, DEFECTS: DEFECTS, state: st, ensure: ensure };
+    }
+})();
+
+// ===== END PART 1 =====
+    } else {
+// ===== PART 2: Beacon DIRE Button (na.lighthouse.aqat.amazon.dev) =====
+(function () {
+    'use strict';
+
+    var VERSION = '2.1.1';
+    var TAG = '[BeaconDire]';
+
+    // The 11 blue buttons on the Durable choose_category page (department BEACON_DEFECTS).
+    var CATEGORIES = ['CYCLE_COUNT_FALSE_SHORT', 'DRIFT', 'FALSE_PICK_SHORT', 'PROBLEM_SOLVE_FALSE_SHORT', 'PUTBACK_MISPLACED',
+        'SCANNED_NOT_PICKED', 'SCANNED_NOT_STOWED', 'STOWED_NOT_SCANNED', 'STOWED_WRONG_LOCATION', 'STOWER_ITEM_MISPLACED', 'STOW_FALSE_MOVE'];
+    var DEFAULT_SITE = 'KRB3';
+    var WAIT_MS = 3000;        // how long to wait for the expanded rows
+    var AG_WAIT_MS = 4000;     // AG Grid: total cap including the expansion of intermediate group rows
+    var AG_EXTRA_LEVELS = 2;   // AG Grid: intermediate group levels that are expanded too
+    var SCAN_DELAY_MS = 80;    // debounce for the page observer
+    var TOAST_MS = 4000;
+    var TOAST_LONG_MS = 12000; // toasts that carry a button or link stay longer so they can be used
+    var LIFE_MS = 5000;        // the "active" life-sign toast
+    var NOTICE_DELAY_MS = 1500; // the table must still have no rows after this long before the notice shows
+    var HEADER_NAMES = ['Associate', 'Manager', 'Department', 'Process Path', 'Defect', 'Total Defects', '% of Total Report Defects', '% of Associate Defects'];
+
+    var LOGIN_RE = /^[a-z0-9]{3,12}$/;
+    var LABEL_RE = /^[A-Z][A-Z0-9_]{5,}$/;
+    var SITE_RE = /^[A-Z]{3}\d$/;
+    var INT_RE = /^\d{1,3}(,\d{3})+$|^\d+$/;
+    var ARROW_CLS_RE = /expand|toggle|chevron|arrow|caret/i;
+    var ARROW_TXT_RE = /^[>\u203a\u00bb\u25b8\u25b6\u276f]$/;
+
+    var IN_FRAME = (function () { try { return window.top !== window.self; } catch (e) { return true; } })();
+
+    // ------------------------------------------------------------------ pure helpers
+    function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+    function normHeader(s) { return norm(s).toLowerCase().replace(/[^a-z0-9% ]/g, '').replace(/\s+/g, ' ').trim(); }
+    function isLogin(s) { return LOGIN_RE.test(s) && /[a-z]/.test(s) && s !== 'all'; }
+    function isLabel(s) { return (LABEL_RE.test(s) && s.indexOf('_') > 0) || CATEGORIES.indexOf(s) >= 0; }
+    function isInt(s) { return INT_RE.test(s); }
+    function isAll(s) { return /^all$/i.test(s); }
+    function toInt(s) { return parseInt(String(s).replace(/,/g, ''), 10); }
+    function pickSiteCode(candidates) {
+        for (var i = 0; i < candidates.length; i++) { var c = norm(candidates[i]); if (SITE_RE.test(c)) return c; }
+        return DEFAULT_SITE;
+    }
+    function durableUrl(site, label) {
+        var base = 'https://durable.corp.amazon.com/' + site + '/dire/engagements/';
+        if (label && CATEGORIES.indexOf(label) >= 0) return base + 'engagement?category=' + encodeURIComponent(label) + '&department=BEACON_DEFECTS';
+        return base + 'choose_category?department=BEACON_DEFECTS';
+    }
+    // defects: [{label,count}] -> merged by label (counts summed), DRIFT removed, highest group.
+    function mergeDefects(defects) {
+        var order = [], sums = {};
+        defects.forEach(function (d) { if (!(d.label in sums)) { sums[d.label] = 0; order.push(d.label); } sums[d.label] += d.count; });
+        return order.map(function (l) { return { label: l, count: sums[l] }; });
+    }
+    function chooseHighest(defects) {
+        var merged = mergeDefects(defects);
+        var usable = merged.filter(function (d) { return d.label !== 'DRIFT'; });
+        if (!usable.length) return { kind: merged.length ? 'only-drift' : 'none', top: [] };
+        var max = Math.max.apply(null, usable.map(function (d) { return d.count; }));
+        var top = usable.filter(function (d) { return d.count === max; });
+        return { kind: top.length > 1 ? 'tie' : 'single', top: top };
+    }
+
+    // ------------------------------------------------------------------ DOM helpers
+    function isOurs(el) { return !!(el && el.hasAttribute && (el.hasAttribute('data-bdire-btn') || el.hasAttribute('data-bdire-ui'))); }
+    function ownText(el) {
+        var s = '';
+        for (var n = el.firstChild; n; n = n.nextSibling) if (n.nodeType === 3) s += n.nodeValue;
+        return norm(s);
+    }
+    // An element whose only element children (if any) are ours.
+    function isLeaf(el) {
+        for (var c = el.firstElementChild; c; c = c.nextElementSibling) if (!isOurs(c)) return false;
+        return true;
+    }
+    function leaves(root) {
+        var out = [], all = root.querySelectorAll('*');
+        for (var i = 0; i < all.length; i++) {
+            var el = all[i];
+            if (isOurs(el) || (el.closest && el.closest('[data-bdire-btn],[data-bdire-ui]'))) continue;
+            if (isLeaf(el) && ownText(el)) out.push(el);
+        }
+        return out;
+    }
+    // The document plus every open shadow root below it (recursively).
+    function allRoots(doc) {
+        var roots = [doc], i = 0;
+        while (i < roots.length) {
+            var els = roots[i++].querySelectorAll('*');
+            for (var j = 0; j < els.length; j++) if (els[j].shadowRoot) roots.push(els[j].shadowRoot);
+        }
+        return roots;
+    }
+    function qsaDeep(doc, sel) {
+        var out = [], roots = allRoots(doc);
+        for (var i = 0; i < roots.length; i++) {
+            var l = roots[i].querySelectorAll(sel);
+            for (var j = 0; j < l.length; j++) out.push(l[j]);
+        }
+        return out;
+    }
+    function parentOf(el) {
+        if (el.parentElement) return el.parentElement;
+        var r = el.getRootNode && el.getRootNode();
+        return (r && r.host) || null;
+    }
+    var ROW_SEL = 'tr,[role="row"]';
+    var CELL_SEL = 'td,th,[role="gridcell"],[role="cell"],[role="columnheader"],[role="rowheader"]';
+    var TABLE_SEL = 'table,[role="grid"],[role="table"],[role="treegrid"]';
+    function cellsOf(row) {
+        var kids = Array.prototype.slice.call(row.children);
+        var cells = kids.filter(function (k) { return k.matches(CELL_SEL); });
+        return cells.length ? cells : kids.filter(function (k) { return !isOurs(k); });
+    }
+    function cellText(c) {
+        var clone = c.cloneNode(true);
+        var ours = clone.querySelectorAll('[data-bdire-btn],[data-bdire-ui]');
+        for (var i = 0; i < ours.length; i++) ours[i].parentNode.removeChild(ours[i]);
+        return norm(clone.textContent);
+    }
+    function isHeaderRow(row) {
+        var kids = row.children;
+        for (var i = 0; i < kids.length; i++) if (kids[i].matches('th,[role="columnheader"]')) return true;
+        return false;
+    }
+    function hasNestedRow(row) { return !!row.querySelector(ROW_SEL); }
+    function sortInDocOrder(list) {
+        var groups = [];
+        list.forEach(function (el) {
+            var root = el.getRootNode ? el.getRootNode() : document, g = null;
+            for (var i = 0; i < groups.length; i++) if (groups[i].root === root) { g = groups[i]; break; }
+            if (!g) { g = { root: root, items: [] }; groups.push(g); }
+            if (g.items.indexOf(el) < 0) g.items.push(el);
+        });
+        var out = [];
+        groups.forEach(function (g) {
+            g.items.sort(function (a, b) { if (a === b) return 0; return (a.compareDocumentPosition(b) & 4) ? -1 : 1; });
+            out = out.concat(g.items);
+        });
+        return out;
+    }
+
+    // ------------------------------------------------------------------ table finder
+    function rowsIn(container) { return Array.prototype.slice.call(container.querySelectorAll(ROW_SEL)); }
+    // Elements that are not tr/role=row but look like a row: 2+ children, one numeric child, and a login link
+    // in the first two children or a defect label child. Only used when the normal rows produced nothing.
+    function genericRows(scopes) {
+        var out = [];
+        scopes.forEach(function (sc) {
+            var els = sc.querySelectorAll('*');
+            for (var i = 0; i < els.length; i++) {
+                var el = els[i];
+                if (isOurs(el) || el.namespaceURI !== 'http://www.w3.org/1999/xhtml' || /^(script|style|option|select|canvas|img)$/i.test(el.tagName) || el.matches(ROW_SEL)) continue;
+                var kids = Array.prototype.filter.call(el.children, function (k) { return !isOurs(k); });
+                if (kids.length < 2 || kids.length > 20 || (el.textContent || '').length > 800) continue;
+                var texts = kids.map(function (k) { return k.querySelector('[data-bdire-btn],[data-bdire-ui]') ? cellText(k) : norm(k.textContent); });
+                if (!texts.some(isInt)) continue;
+                var loginHit = (kids[0] && loginIn(kids[0])) || (kids[1] && loginIn(kids[1]));
+                if (loginHit || texts.some(isLabel)) out.push(el);
+            }
+        });
+        return out;
+    }
+    // Returns { headerRow|null, headers:[text], assocIdx, totalIdx, count, container, rows:[row], generic } or null.
+    function findTable(doc) {
+        var roots = allRoots(doc), all = [], i;
+        roots.forEach(function (r) { all = all.concat(rowsIn(r)); });
+        var headerRow = null, texts = [], ai = -1, ti = -1;
+        for (i = 0; i < all.length && !headerRow; i++) {
+            var cells = cellsOf(all[i]);
+            var t = cells.map(function (c) { return normHeader(cellText(c)); });
+            var a = t.indexOf('associate'), b = t.indexOf('total defects');
+            if (a >= 0 && b >= 0 && a !== b) { headerRow = all[i]; texts = cells.map(function (c) { return cellText(c); }); ai = a; ti = b; }
+        }
+        var tbl;
+        if (headerRow) {
+            var container = headerRow.closest(TABLE_SEL) || headerRow.parentElement || doc;
+            // Header and body can live in separate containers (AG Grid style): climb until body rows are in scope.
+            var up = 0;
+            while (container && up < 5 && rowsIn(container).filter(function (r) { return r !== headerRow && !isHeaderRow(r); }).length === 0) {
+                var next = container.parentElement || (container.getRootNode && container.getRootNode() !== container ? container.getRootNode() : null);
+                if (!next) break;
+                container = next; up++;
+            }
+            tbl = { headerRow: headerRow, headers: texts, assocIdx: ai, totalIdx: ti, count: texts.length, container: container, rows: rowsIn(container), generic: false };
+        } else {
+            tbl = { headerRow: null, headers: [], assocIdx: -1, totalIdx: -1, count: 0, container: doc, rows: all, generic: false };
+        }
+        if (associateRows(tbl).length === 0) {
+            var extra = genericRows(headerRow ? [tbl.container] : roots);
+            if (extra.length) { tbl.rows = sortInDocOrder(tbl.rows.concat(extra)); tbl.generic = true; }
+        }
+        if (!headerRow && !tbl.rows.length) return null;
+        return tbl;
+    }
+
+    function loginIn(cell) {
+        var as = cell.querySelectorAll('a');
+        for (var i = 0; i < as.length; i++) { if (isOurs(as[i])) continue; var t = norm(as[i].textContent); if (isLogin(t)) return { login: t, anchor: as[i] }; }
+        var ls = leaves(cell);
+        for (var j = 0; j < ls.length; j++) { var u = ownText(ls[j]); if (isLogin(u)) return { login: u, anchor: ls[j] }; }
+        return null;
+    }
+    // { ok:true, row, login, anchor, cell, total } or { ok:false, reason }.
+    function parseRowEx(row, tbl) {
+        if (isHeaderRow(row)) return { ok: false, reason: 'header row' };
+        var cells = cellsOf(row);
+        if (cells.length < 2) return { ok: false, reason: 'fewer than 2 cells' };
+        var aligned = tbl && tbl.count > 0 && tbl.assocIdx >= 0 && tbl.totalIdx >= 0 && cells.length === tbl.count;
+        var hit = null, cell = null, total = null, i;
+        if (aligned) {
+            cell = cells[tbl.assocIdx];
+            hit = loginIn(cell);
+            if (!hit) return { ok: false, reason: 'no login link in the Associate cell' };
+            var tt = cellText(cells[tbl.totalIdx]);
+            if (!isInt(tt)) return { ok: false, reason: 'Total Defects cell is not a number' };
+            total = toInt(tt);
+        } else {
+            var t0 = cellText(cells[0]);
+            if (isAll(t0)) return { ok: false, reason: 'summary row (All in first cell)' };
+            hit = loginIn(cells[0]); cell = cells[0];
+            if (!hit && !/[a-z0-9]/i.test(t0)) { hit = loginIn(cells[1]); cell = cells[1]; }
+            if (!hit) return { ok: false, reason: 'no login link in the first or second cell' };
+            var ints = [], lastAll = -1, idx = cells.indexOf(cell);
+            for (i = idx + 1; i < cells.length; i++) {
+                var x = cellText(cells[i]);
+                if (isAll(x)) lastAll = i;
+                else if (isInt(x)) ints.push({ i: i, v: toInt(x) });
+            }
+            if (!ints.length) return { ok: false, reason: 'no numeric cell' };
+            var after = lastAll < 0 ? [] : ints.filter(function (n) { return n.i > lastAll; });
+            total = after.length ? after[0].v : Math.max.apply(null, ints.map(function (n) { return n.v; }));
+        }
+        return { ok: true, row: row, login: hit.login, anchor: hit.anchor, cell: cell, total: total };
+    }
+    function parseAssociateRow(row, tbl) { var r = parseRowEx(row, tbl); return r.ok ? r : null; }
+    function associateRows(tbl) {
+        var out = [];
+        if (!tbl) return out;
+        tbl.rows.forEach(function (r) { var p = parseAssociateRow(r, tbl); if (p) out.push(p); });
+        return out;
+    }
+    // Label/count pairs in a row: [{label,count,leaf}].
+    function defectPairs(row) {
+        var ls = leaves(row), pairs = [], cur = null;
+        for (var i = 0; i < ls.length; i++) {
+            var t = ownText(ls[i]);
+            if (isLabel(t)) { cur = { label: t, count: null, leaf: ls[i] }; pairs.push(cur); continue; }
+            var m = /^([A-Z][A-Z0-9]*_[A-Z0-9_]+|DRIFT)\s*[:(x\u00d7-]*\s*(\d[\d,]*)\)?$/.exec(t);
+            if (m && isLabel(m[1])) { pairs.push({ label: m[1], count: toInt(m[2]), leaf: ls[i] }); cur = null; continue; }
+            if (cur && cur.count == null && isInt(t)) cur.count = toInt(t);
+        }
+        return pairs.filter(function (p) { return p.count != null && !isNaN(p.count); });
+    }
+    // Defect sub-rows that follow an associate row (before the next associate row). Returns [{row,label,count,leaf}].
+    // A detail row that holds a nested table/grid is skipped itself; its nested rows are read instead.
+    function subRowsFor(assocRow, tbl) {
+        var idx = tbl.rows.indexOf(assocRow), out = [];
+        if (idx < 0) return out;
+        for (var i = idx + 1; i < tbl.rows.length; i++) {
+            var r = tbl.rows[i];
+            if (isHeaderRow(r)) break;
+            if (assocRow.contains(r) === false && parseAssociateRow(r, tbl)) break;
+            if (hasNestedRow(r)) continue;
+            defectPairs(r).forEach(function (p) { out.push({ row: r, label: p.label, count: p.count, leaf: p.leaf }); });
+        }
+        return out;
+    }
+    function readDefects(login) {
+        var loc = locate(document);
+        if (loc.strategy === 'ag-grid') {
+            var rec = loc.grid.assoc.filter(function (x) { return x.login === login; })[0];
+            if (!rec) return { found: false, defects: [], pending: [], expanded: false, ag: true };
+            var ch = agChildren(loc.grid, rec);
+            return { found: true, ag: true, rec: rec, state: rec.state, expanded: rec.state === 'expanded', pending: ch.pending, rows: ch.rows,
+                defects: ch.defects.map(function (d) { return { label: d.label, count: d.count, row: d.rec.center || d.rec.left, leaf: d.cell }; }) };
+        }
+        return readDefectsGeneric(login, loc.tbl);
+    }
+    function readDefectsGeneric(login, tbl) {
+        var a = associateRows(tbl).filter(function (x) { return x.login === login; })[0];
+        if (!a) return { found: false, defects: [], expanded: false };
+        var subs = subRowsFor(a.row, tbl);
+        var exp = a.row.querySelector('[aria-expanded="true"]');
+        return { found: true, defects: subs, expanded: !!exp, assoc: a };
+    }
+    // Counts of why rows were accepted or rejected.
+    function classifyRows(tbl) {
+        var res = { accepted: 0, reasons: {} };
+        if (!tbl) return res;
+        tbl.rows.forEach(function (r) {
+            var p = parseRowEx(r, tbl);
+            if (p.ok) { res.accepted++; return; }
+            var why = p.reason;
+            if (/^no login/.test(why) && !hasNestedRow(r) && defectPairs(r).length) why = 'defect sub-row';
+            res.reasons[why] = (res.reasons[why] || 0) + 1;
+        });
+        return res;
+    }
+
+    // ------------------------------------------------------------------ AG Grid finder (strategy 1)
+    // The real table is an AG Grid: a left-pinned column group (Associate, Manager) and the center columns live in
+    // separate row elements that share a row-index. Header text -> col-id, then cells are div[role=gridcell][col-id].
+    var AG_NEED = ['associate', 'total defects'];
+    var AG_KEYS = ['row-index', 'row-id', 'aria-rowindex'];
+    function agHeaderText(h) { var s = h.querySelector('.ag-header-cell-text'); return norm(s ? s.textContent : ''); }
+    function agRootOf(h) { return h.closest('.ag-root-wrapper') || h.closest('[role="treegrid"]') || h.closest('.ag-root'); }
+    function agSection(h) { return h.closest('.ag-pinned-left-header') ? 'left' : (h.closest('.ag-pinned-right-header') ? 'right' : 'center'); }
+    function agCells(row) { return row ? Array.prototype.filter.call(row.querySelectorAll('[role="gridcell"]'), function (c) { return !isOurs(c); }) : []; }
+    // The grid whose headers hold both Associate and Total Defects: { root, cols:{normHeader:{text,id,section,idx}}, order }.
+    function agGridRoot(doc) {
+        var heads = qsaDeep(doc, '[role="columnheader"]'), roots = [], i, h, r;
+        for (i = 0; i < heads.length; i++) {
+            h = heads[i];
+            if (!h.querySelector('.ag-header-cell-text')) continue;
+            r = agRootOf(h);
+            if (r && roots.indexOf(r) < 0) roots.push(r);
+        }
+        for (i = 0; i < roots.length; i++) {
+            var cols = {}, order = [], count = { left: 0, center: 0, right: 0 };
+            var hs = roots[i].querySelectorAll('[role="columnheader"]');
+            for (var j = 0; j < hs.length; j++) {
+                if (!hs[j].querySelector('.ag-header-cell-text')) continue;
+                var text = agHeaderText(hs[j]), key = normHeader(text), sec = agSection(hs[j]);
+                var col = { text: text, id: hs[j].getAttribute('col-id') || '', section: sec, idx: count[sec]++ };
+                if (key && !(key in cols)) { cols[key] = col; order.push(key); }
+            }
+            if (AG_NEED.every(function (k) { return k in cols; })) return { root: roots[i], cols: cols, order: order };
+        }
+        return null;
+    }
+    function agCellFor(pair, col) {
+        if (!col) return null;
+        var rows = [{ el: pair.left, sec: 'left' }, { el: pair.center, sec: 'center' }];
+        for (var i = 0; i < rows.length; i++) {
+            var cells = agCells(rows[i].el);
+            if (col.id) {
+                for (var j = 0; j < cells.length; j++) if (cells[j].getAttribute('col-id') === col.id) return cells[j];
+            } else if (col.section === rows[i].sec && cells[col.idx]) return cells[col.idx];
+        }
+        return null;
+    }
+    function agLevel(pair) {
+        var rows = [pair.left, pair.center];
+        for (var i = 0; i < rows.length; i++) {
+            var m = rows[i] && /(?:^|\s)ag-row-level-(\d+)(?:\s|$)/.exec(attrClass(rows[i]));
+            if (m) return parseInt(m[1], 10);
+        }
+        return 0;
+    }
+    function agIconHidden(el) { return /(^|\s)ag-hidden(\s|$)/.test(attrClass(el)); }
+    // 'collapsed' | 'expanded' | 'none'. Row classes first, then aria-expanded, then the visible group icon.
+    function agState(pair, assocCell) {
+        var rows = [pair.left, pair.center], i, cls, v;
+        for (i = 0; i < rows.length; i++) {
+            if (!rows[i]) continue;
+            cls = ' ' + attrClass(rows[i]).replace(/\s+/g, ' ') + ' ';
+            if (cls.indexOf(' ag-row-group-contracted ') >= 0) return 'collapsed';
+            if (cls.indexOf(' ag-row-group-expanded ') >= 0) return 'expanded';
+        }
+        var els = [pair.left, pair.center, assocCell];
+        for (i = 0; i < els.length; i++) {
+            v = els[i] && els[i].getAttribute('aria-expanded');
+            if (v === 'true') return 'expanded';
+            if (v === 'false') return 'collapsed';
+        }
+        if (assocCell) {
+            var c = assocCell.querySelector('.ag-group-contracted'), x = assocCell.querySelector('.ag-group-expanded');
+            if (c && !agIconHidden(c)) return 'collapsed';
+            if (x && !agIconHidden(x)) return 'expanded';
+        }
+        return 'none';
+    }
+    function agNumber(cell) {
+        if (!cell) return null;
+        var t = cellText(cell).replace(/,/g, '');
+        return /^\d+$/.test(t) ? parseInt(t, 10) : null;
+    }
+    // Pairs the left-pinned rows and the center rows by row-index, else row-id, else aria-rowindex, else DOM order.
+    function agPairs(root) {
+        var sel = function (c) { return Array.prototype.filter.call(root.querySelectorAll(c + ' [role="row"].ag-row'), function (r) { return !isOurs(r); }); };
+        var left = sel('.ag-pinned-left-cols-container'), center = sel('.ag-center-cols-container'), both = left.concat(center);
+        var keyType = 'dom-order', i;
+        for (i = 0; i < AG_KEYS.length; i++) {
+            var k = AG_KEYS[i];
+            if (both.length && both.every(function (r) { return !!r.getAttribute(k); })) { keyType = k; break; }
+        }
+        var pairs = [], map = {}, dup = 0;
+        function put(row, side, pos) {
+            var key = keyType === 'dom-order' ? String(pos) : row.getAttribute(keyType);
+            var p = Object.prototype.hasOwnProperty.call(map, key) ? map[key] : null;
+            if (!p) { p = map[key] = { key: key, left: null, center: null }; pairs.push(p); }
+            if (p[side]) { dup++; return; }
+            p[side] = row;
+        }
+        left.forEach(function (r, n) { put(r, 'left', n); });
+        center.forEach(function (r, n) { put(r, 'center', n); });
+        if ((keyType === 'row-index' || keyType === 'aria-rowindex') && pairs.every(function (p) { return /^\d+$/.test(p.key); })) {
+            pairs.sort(function (a, b) { return parseInt(a.key, 10) - parseInt(b.key, 10); });
+        }
+        var paired = pairs.filter(function (p) { return p.left && p.center; }).length;
+        return { left: left, center: center, keyType: keyType, pairs: pairs, paired: paired, unpaired: pairs.length - paired + dup };
+    }
+    // { strategy:'ag-grid', root, cols, pairing, records:[rec], assoc:[rec] } or null when no such grid is on the page.
+    function findAgGrid(doc) {
+        var g = agGridRoot(doc);
+        if (!g) return null;
+        var pr = agPairs(g.root), cols = g.cols;
+        var records = pr.pairs.map(function (p) {
+            var assocCell = agCellFor(p, cols['associate']), defectCell = agCellFor(p, cols['defect']), totalCell = agCellFor(p, cols['total defects']);
+            var hit = assocCell ? loginIn(assocCell) : null;
+            return {
+                key: p.key, id: (p.left || p.center).getAttribute('row-id') || p.key, left: p.left, center: p.center, level: agLevel(p), state: agState(p, assocCell),
+                login: hit ? hit.login : null, anchor: hit ? hit.anchor : null, assocCell: assocCell,
+                defectCell: defectCell, defect: defectCell ? cellText(defectCell) : '', totalCell: totalCell, total: agNumber(totalCell)
+            };
+        });
+        var assoc = records.filter(function (r) { return r.level === 0 && r.login && r.total != null; });
+        return { strategy: 'ag-grid', root: g.root, cols: cols, colOrder: g.order, pairing: pr, records: records, assoc: assoc };
+    }
+    // The defect label of a record: the Defect cell if it holds a label, else any cell of the pair that does.
+    function agLabelOf(rec) {
+        if (isLabel(rec.defect)) return { label: rec.defect, cell: rec.defectCell };
+        var rows = [rec.left, rec.center];
+        for (var i = 0; i < rows.length; i++) {
+            var cells = agCells(rows[i]);
+            for (var j = 0; j < cells.length; j++) { var t = cellText(cells[j]); if (isLabel(t)) return { label: t, cell: cells[j] }; }
+        }
+        return null;
+    }
+    // Rows below an associate record (all levels deeper than it, until the next row at its level or above).
+    // defects: label rows with a numeric total (a counted row hides its own descendants so nothing is counted twice).
+    // pending: collapsed intermediate groups (Defect 'All' or empty) that still need to be expanded.
+    function agChildren(grid, rec) {
+        var i = grid.records.indexOf(rec), rows = [], defects = [], pending = [], cap = null;
+        if (i < 0) return { rows: rows, defects: defects, pending: pending };
+        for (var j = i + 1; j < grid.records.length; j++) {
+            var r = grid.records[j];
+            if (r.level <= rec.level) break;
+            rows.push(r);
+            if (cap != null) { if (r.level > cap) continue; cap = null; }
+            var lab = agLabelOf(r);
+            if (lab && r.total != null) { defects.push({ label: lab.label, count: r.total, rec: r, cell: lab.cell }); cap = r.level; continue; }
+            if (r.state === 'collapsed' && (!r.defect || isAll(r.defect))) pending.push(r);
+        }
+        return { rows: rows, defects: defects, pending: pending };
+    }
+    // The control that expands a group row: the visible span.ag-group-contracted, else the wrapper's expand icon, else
+    // the first span with an ag-group-* class (not the value span).
+    function agExpander(rec) {
+        var cell = rec.assocCell || (rec.left && rec.left.querySelector('.ag-column-first')) || null;
+        if (!cell) return null;
+        var list = Array.prototype.slice.call(cell.querySelectorAll('span.ag-group-contracted')), i;
+        for (i = 0; i < list.length; i++) if (!agIconHidden(list[i])) return list[i];
+        if (list.length) return list[0];
+        var wrap = cell.querySelector('.ag-cell-wrapper'), icon = wrap && wrap.querySelector('.ag-icon');
+        if (icon) return icon;
+        var spans = cell.querySelectorAll('span');
+        for (i = 0; i < spans.length; i++) {
+            if (/(^|\s)ag-group-(?!value)/.test(attrClass(spans[i])) && !agIconHidden(spans[i])) return spans[i];
+        }
+        return null;
+    }
+    // Which strategy supplies the associate rows: AG Grid first, then the generic table/role finder.
+    // assoc entries share { login, row, cell, anchor, total } so the diagnostics can treat both alike.
+    function locate(doc) {
+        var g = null;
+        try { g = findAgGrid(doc); } catch (e) { g = null; }
+        if (g && g.assoc.length) {
+            return {
+                strategy: 'ag-grid', grid: g, tbl: null,
+                assoc: g.assoc.map(function (r) { return { ag: true, rec: r, row: r.left || r.center, cell: r.assocCell, anchor: r.anchor, login: r.login, total: r.total }; })
+            };
+        }
+        var tbl = findTable(doc), a = associateRows(tbl);
+        return { strategy: a.length ? 'generic' : 'none', grid: g, tbl: tbl, assoc: a };
+    }
+
+    // ------------------------------------------------------------------ expand arrow
+    function attrClass(el) { return el.getAttribute ? (el.getAttribute('class') || '') : ''; }
+    // a: { cell, row, anchor }. First control in the cell before the login link; prefers aria-expanded.
+    function findArrow(a) {
+        var scopes = [a.cell, a.row], i, j, el, list;
+        for (i = 0; i < scopes.length; i++) {
+            if (!scopes[i]) continue;
+            list = Array.prototype.slice.call(scopes[i].querySelectorAll('[aria-expanded]')).filter(function (e) {
+                return !isOurs(e) && !e.closest('[data-bdire-btn]') && !(a.anchor && (e.contains(a.anchor) || a.anchor.contains(e)));
+            });
+            el = list.filter(function (e) { return e.getAttribute('aria-expanded') === 'false'; })[0] || list[0];
+            if (el) return el;
+        }
+        var before = [], after = [];
+        for (i = 0; i < scopes.length; i++) {
+            if (!scopes[i]) continue;
+            list = scopes[i].querySelectorAll('*');
+            for (j = 0; j < list.length; j++) {
+                el = list[j];
+                if (isOurs(el) || el.closest('[data-bdire-btn]') || el.tagName.toLowerCase() === 'img') continue;
+                if (a.anchor && (el === a.anchor || el.contains(a.anchor) || a.anchor.contains(el))) continue;
+                var svgOwner = el.closest('svg');
+                if (svgOwner && svgOwner !== el) continue;
+                var isBefore = !a.anchor || !!(a.anchor.compareDocumentPosition(el) & 2);
+                var t = ownText(el);
+                var match = el.matches('button,[role="button"],[aria-expanded],svg') || ARROW_CLS_RE.test(attrClass(el)) || ARROW_TXT_RE.test(t);
+                if (!match) continue;
+                if (isBefore) { before.push(el); continue; }
+                if (i === 0 && (ARROW_TXT_RE.test(t) || el.tagName.toLowerCase() === 'svg' || ARROW_CLS_RE.test(attrClass(el)) || (el.matches('button,[role="button"]') && !t))) after.push(el);
+            }
+            if (before.length) return before[0];
+        }
+        return after[0] || null;
+    }
+    function clickEl(el) {
+        var target = (el.tagName.toLowerCase() === 'svg' && el.closest('button,[role="button"]')) || el;
+        if (typeof target.click === 'function') target.click();
+        else target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+    }
+
+    // ------------------------------------------------------------------ UI: styles, toast, popover
+    var toastEl = null, toastTimer = 0, popEl = null, popCleanup = null;
+    function ensureStyle(root) {
+        root = root || document;
+        if (root.querySelector('#bdire-style')) return;
+        var s = document.createElement('style');
+        s.id = 'bdire-style';
+        s.setAttribute('data-bdire-ui', '1');
+        s.textContent = '.bdire-btn{display:inline-block;margin:0 0 0 6px;padding:3px 9px;font:bold 13px/18px Arial,sans-serif;color:#fff;background:#0e7490;border:1px solid #0e7490;border-radius:4px;cursor:pointer;vertical-align:middle;white-space:nowrap}' +
+            '.bdire-btn.bdire-abs{position:absolute;right:2px;top:50%;transform:translateY(-50%);margin:0;z-index:10}' +
+            '.bdire-btn.bdire-narrow{font-size:12px;padding:2px 5px;line-height:15px}' +
+            '.bdire-btn:hover{background:#155e75;border-color:#155e75}' +
+            '.bdire-btn:focus-visible{outline:2px solid #fbbf24;outline-offset:1px}' +
+            '.bdire-btn[disabled]{opacity:.6;cursor:wait}' +
+            '.bdire-pill:hover,.bdire-pill:focus-visible{opacity:1 !important}' +
+            '.bdire-pill:focus-visible,.bdire-notice button:focus-visible{outline:2px solid #fbbf24;outline-offset:1px}' +
+            '.bdire-pop button:focus-visible,.bdire-toast button:focus-visible,.bdire-toast a:focus-visible{outline:2px solid #fbbf24;outline-offset:1px}';
+        if (root === document) (document.head || document.documentElement).appendChild(s); else root.appendChild(s);
+    }
+    function hideToast() {
+        clearTimeout(toastTimer);
+        if (toastEl && toastEl.parentNode) toastEl.parentNode.removeChild(toastEl);
+        toastEl = null;
+    }
+    function actionBtn(label, onClick) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = label;
+        b.style.cssText = 'display:inline-block;margin:4px 6px 0 0;padding:2px 6px;font:12px Arial,sans-serif;cursor:pointer;pointer-events:auto;';
+        b.addEventListener('mousedown', function (e) { e.preventDefault(); });
+        b.addEventListener('click', onClick);
+        return b;
+    }
+    // opts: { diag: fn()->text, link: url, ms }. Returns the toast element.
+    function toast(text, opts) {
+        opts = opts || {};
+        hideToast();
+        ensureStyle();
+        var t = document.createElement('div');
+        t.className = 'bdire-toast';
+        t.setAttribute('data-bdire-ui', '1');
+        t.setAttribute('aria-live', 'polite');
+        t.setAttribute('role', 'status');
+        t.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:2147483647;max-width:340px;padding:8px 10px;' +
+            'background:#232f3e;color:#fff;font:12px/1.4 Arial,sans-serif;border-radius:4px;box-shadow:0 2px 6px rgba(0,0,0,.3);pointer-events:none;';
+        var m = document.createElement('div');
+        m.textContent = text;
+        t.appendChild(m);
+        if (opts.link) {
+            var a = document.createElement('a');
+            a.href = opts.link;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            a.textContent = 'Open the DIRE page';
+            a.style.cssText = 'display:inline-block;margin:4px 6px 0 0;color:#7dd3fc;pointer-events:auto;';
+            t.appendChild(a);
+        }
+        if (opts.diag) {
+            var g = actionBtn('Copy diagnostics', function () {
+                var txt;
+                try { txt = opts.diag(); } catch (e) { txt = 'diagnostics failed: ' + (e && e.message); }
+                copyText(txt, function (ok) { g.textContent = ok ? 'Copied' : 'Copy failed'; });
+            });
+            t.appendChild(g);
+        }
+        document.body.appendChild(t);
+        toastEl = t;
+        var ms = opts.ms || ((opts.link || opts.diag) ? TOAST_LONG_MS : TOAST_MS);
+        toastTimer = setTimeout(hideToast, ms);
+        return t;
+    }
+    // Called inside a click handler so the browser allows the clipboard write.
+    function copyText(text, done) {
+        function fallback() {
+            var ok = false, ta = document.createElement('textarea');
+            ta.value = text;
+            ta.setAttribute('data-bdire-ui', '1');
+            ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+            document.body.appendChild(ta);
+            try { ta.select(); ok = !!document.execCommand('copy'); } catch (e) { ok = false; }
+            if (ta.parentNode) ta.parentNode.removeChild(ta);
+            done(ok);
+        }
+        try {
+            if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(function () { done(true); }, fallback);
+            else fallback();
+        } catch (e) { fallback(); }
+    }
+    function closePopover() {
+        if (popCleanup) popCleanup();
+        popCleanup = null;
+        if (popEl && popEl.parentNode) popEl.parentNode.removeChild(popEl);
+        popEl = null;
+    }
+    function showPopover(btn, login, tied, onPick) {
+        closePopover();
+        ensureStyle();
+        var p = document.createElement('div');
+        p.className = 'bdire-pop';
+        p.setAttribute('data-bdire-ui', '1');
+        p.setAttribute('role', 'group');
+        p.setAttribute('aria-label', 'Tied defects for ' + login);
+        var r = btn.getBoundingClientRect();
+        p.style.cssText = 'position:fixed;z-index:2147483647;left:' + Math.max(4, Math.round(r.left)) + 'px;top:' + Math.round(r.bottom + 4) + 'px;' +
+            'max-width:320px;padding:8px;background:#232f3e;color:#fff;font:12px/1.4 Arial,sans-serif;border-radius:4px;box-shadow:0 2px 8px rgba(0,0,0,.4);';
+        var h = document.createElement('div');
+        h.textContent = 'Tie for highest. Pick one:';
+        p.appendChild(h);
+        tied.forEach(function (d) {
+            var b = document.createElement('button');
+            b.type = 'button';
+            b.textContent = d.label + ' (' + d.count + ')';
+            b.style.cssText = 'display:block;width:100%;margin:4px 0 0;padding:3px 6px;font:12px Arial,sans-serif;text-align:left;cursor:pointer;';
+            b.addEventListener('click', function (e) { e.stopPropagation(); closePopover(); onPick(d); });
+            p.appendChild(b);
+        });
+        document.body.appendChild(p);
+        popEl = p;
+        function onDoc(e) { if (!p.contains(e.target) && e.target !== btn) closePopover(); }
+        function onKey(e) { if (e.key === 'Escape') { closePopover(); try { btn.focus(); } catch (x) { /* ignore */ } } }
+        document.addEventListener('click', onDoc, true);
+        document.addEventListener('keydown', onKey, true);
+        popCleanup = function () { document.removeEventListener('click', onDoc, true); document.removeEventListener('keydown', onKey, true); };
+        var first = p.querySelector('button');
+        if (first) first.focus();
+    }
+
+    // ------------------------------------------------------------------ opening the DIRE page
+    function siteCode() {
+        var txt = '';
+        try { txt = document.body ? document.body.textContent : ''; } catch (e) { txt = ''; }
+        var cands = [], m;
+        m = /Home\s*FC\s*:?\s*([A-Z]{3}\d)\b/.exec(txt); if (m) cands.push(m[1]);
+        m = /Session\s*FC\s*:?\s*([A-Z]{3}\d)\b/.exec(txt); if (m) cands.push(m[1]);
+        return pickSiteCode(cands);
+    }
+    function log(line) { try { console.log(TAG + ' ' + line); } catch (e) { /* ignore */ } }
+    // Returns 'opened' | 'choose_category' | 'failed' (blocked) for the log line.
+    function openLabel(label) {
+        var known = CATEGORIES.indexOf(label) >= 0;
+        var url = durableUrl(siteCode(), known ? label : null);
+        var w = null;
+        try { w = window.open(url, '_blank'); } catch (e) { w = null; }
+        if (w) {
+            // Cut the new tab off from this page. (A 'noopener' feature would make open() return null even on success, hiding a blocked popup.)
+            try { w.opener = null; } catch (e) { /* ignore */ }
+        }
+        if (!w) {
+            toast('The new tab was blocked by the browser. Use this link instead.' + (known ? '' : ' ' + label + ' is not on the Beacon defects page; pick the category there.'), { link: url });
+            return 'failed';
+        }
+        if (!known) { toast(label + ' is not on the Beacon defects page; pick the category there.', { ms: 6000 }); return 'choose_category'; }
+        return 'opened';
+    }
+
+    // ------------------------------------------------------------------ diagnostics
+    function maskAttr(name, value) { return /^aria-(label|labelledby|describedby|valuetext)$/.test(name) ? '\u2026' : value; }
+    function strip(el, ctx, depth) {
+        if (depth > 7) return '';
+        var tag = el.tagName.toLowerCase(), s = '<' + tag, i;
+        var cls = el.getAttribute('class');
+        if (cls) s += ' class="' + cls.replace(/\s+/g, ' ').trim().slice(0, 120) + '"';
+        var role = el.getAttribute('role');
+        if (role) s += ' role="' + role + '"';
+        for (i = 0; i < el.attributes.length; i++) {
+            var at = el.attributes[i];
+            if (/^aria-/.test(at.name)) s += ' ' + at.name + '="' + maskAttr(at.name, at.value).slice(0, 40) + '"';
+        }
+        s += '>';
+        var kids = '';
+        for (var n = el.firstChild; n; n = n.nextSibling) {
+            if (n.nodeType === 3) {
+                var t = norm(n.nodeValue);
+                if (!t) continue;
+                if (ctx.header || t === ctx.login) kids += t;
+                else kids += '\u2026';
+            } else if (n.nodeType === 1 && !isOurs(n)) {
+                var sub = { header: ctx.header || el.matches('th,[role="columnheader"]'), login: ctx.login };
+                kids += strip(n, sub, depth + 1);
+            }
+        }
+        return s + kids + '</' + tag + '>';
+    }
+    function describeEl(el) {
+        if (!el) return 'none';
+        var s = el.tagName.toLowerCase(), c = attrClass(el), r = el.getAttribute('role');
+        return s + (r ? '[role=' + r + ']' : '') + (c ? '.' + c.replace(/\s+/g, '.').slice(0, 100) : '');
+    }
+    function chain(el, n) {
+        var out = [], p = parentOf(el);
+        for (var i = 0; i < n && p; i++) { out.push(describeEl(p)); p = parentOf(p); }
+        return out.join(' < ') || 'none';
+    }
+    function scrub(s) { return s.replace(/https?:\/\/\S+/g, '[url]').replace(/[?&][\w-]+=[^\s"'<>&]*/g, ''); }
+    function rowLikeAncestor(el) {
+        var r = el.closest(ROW_SEL);
+        if (r) return r;
+        var p = parentOf(el);
+        for (var i = 0; i < 5 && p; i++, p = parentOf(p)) if (p.children && p.children.length >= 3) return p;
+        return null;
+    }
+    function expandInfo(anchor, row) {
+        var cell = anchor.closest(CELL_SEL) || parentOf(anchor);
+        var ar = findArrow({ cell: cell, row: row, anchor: anchor });
+        if (!ar) return 'none';
+        return describeEl(ar) + ' tag=' + ar.tagName.toLowerCase() + ' role=' + (ar.getAttribute('role') || '-') + ' aria-expanded=' + ar.getAttribute('aria-expanded');
+    }
+    function nextRows(row, n) {
+        var out = [], x = row.nextElementSibling;
+        for (var i = 0; i < n && x; i++, x = x.nextElementSibling) out.push(describeEl(x));
+        return out.join(' | ') || 'none';
+    }
+    function docHasTable(d) {
+        var hs = d.querySelectorAll('th,[role="columnheader"]');
+        for (var i = 0; i < hs.length; i++) if (normHeader(hs[i].textContent) === 'associate') return true;
+        return false;
+    }
+    // Does a (frame) document hold the report? Used to decide whether the script works inside a frame.
+    function docQualifies(d) {
+        try {
+            if (!d || !d.body) return false;
+            if ((d.body.textContent || '').indexOf('Recursive Report Defects') >= 0) return true;
+            var hs = d.querySelectorAll('th,[role="columnheader"]');
+            for (var i = 0; i < hs.length; i++) if (normHeader(hs[i].textContent) === 'associate' && hs[i].closest(TABLE_SEL)) return true;
+        } catch (e) { /* not readable */ }
+        return false;
+    }
+    // Strategy report: which finder accepted rows, the col-id map, row counts, first associate records, last clicked children.
+    function agDiagnostics(loc, clicked) {
+        var out = [], g = loc.grid;
+        out.push('strategy that accepted rows: ' + (loc.strategy === 'none' ? 'none (ag-grid ' + (g ? 'found but no associate rows' : 'not found') + ', generic found no rows)' : loc.strategy) +
+            ' (associate rows: ' + loc.assoc.length + ')');
+        if (!g) { out.push('ag-grid: no grid with both Associate and Total Defects headers'); return out.join('\n'); }
+        out.push('ag-grid root: ' + describeEl(g.root));
+        out.push('colId map (header text -> col-id): ' + g.colOrder.map(function (k) { var c = g.cols[k]; return c.text + ' -> ' + (c.id || '(no col-id)') + ' [' + c.section + ']'; }).join(' | '));
+        var p = g.pairing;
+        out.push('left rows: ' + p.left.length + ', center rows: ' + p.center.length + ', paired rows: ' + p.paired + ', unpaired rows: ' + p.unpaired + ', pairing by: ' + p.keyType);
+        var idx = function (row) { return row ? (row.getAttribute('row-index') != null ? row.getAttribute('row-index') : '-') : 'none'; };
+        out.push('first 3 associate records: ' + (g.assoc.slice(0, 3).map(function (r) {
+            return 'login=' + r.login + ' level=' + r.level + ' state=' + r.state + ' total=' + r.total + ' left row-index=' + idx(r.left) + ' center row-index=' + idx(r.center);
+        }).join(' | ') || 'none'));
+        var rec = clicked && g.assoc.filter(function (r) { return r.login === clicked; })[0];
+        if (rec) {
+            var ch = agChildren(g, rec);
+            out.push('last clicked row (' + clicked + ') paired child rows: ' + ch.rows.length + (ch.rows.length ? ' | ' + ch.rows.map(function (r) {
+                return 'level=' + r.level + ' defect=' + (r.defect || '-') + ' count=' + (r.total == null ? '-' : r.total) + (r.state !== 'none' ? ' ' + r.state : '');
+            }).join(' | ') : ''));
+        } else if (clicked) out.push('last clicked row (' + clicked + '): not in the grid now');
+        return out.join('\n');
+    }
+    function buildDiagnostics(clickedLogin) {
+        var L = [], tbl = null, assoc = [], loc = null;
+        function sec(name, fn) {
+            try { var v = fn(); if (v != null) L.push(v); }
+            catch (e) { L.push(name + ': error: ' + (e && e.message)); }
+        }
+        sec('header', function () {
+            return 'DIRE helper v' + VERSION + ' (Beacon part)\nscript version: ' + VERSION + '\npage path: ' + location.pathname +
+                '\ndocument.readyState: ' + document.readyState + '\nrunning inside a frame: ' + (IN_FRAME ? 'yes' : 'no');
+        });
+        sec('table', function () { loc = locate(document); tbl = loc.tbl || findTable(document); assoc = loc.assoc; return null; });
+        sec('strategy', function () { return agDiagnostics(loc, clickedLogin || lastClickedLogin); });
+        sec('title', function () {
+            var hits = qsaDeep(document, '*').filter(function (e) { return !isOurs(e) && ownText(e).indexOf('Recursive Report Defects') >= 0; });
+            if (hits.length) return 'text "Recursive Report Defects": found in ' + hits.slice(0, 3).map(describeEl).join(' | ');
+            var has = document.body && (document.body.textContent || '').indexOf('Recursive Report Defects') >= 0;
+            return 'text "Recursive Report Defects": ' + (has ? 'present but split across elements' : 'not on the page');
+        });
+        sec('toggle buttons', function () {
+            var names = ['Defect', 'Manager', 'User'], found = [], i;
+            var btns = qsaDeep(document, 'button,[role="button"],[role="tab"],[role="radio"]');
+            names.forEach(function (nm) {
+                var hit = null;
+                for (i = 0; i < btns.length; i++) if (norm(btns[i].textContent) === nm && !isOurs(btns[i])) { hit = btns[i]; break; }
+                if (!hit) { found.push(nm + ': missing'); return; }
+                var cls = attrClass(hit);
+                var sel = hit.getAttribute('aria-pressed') === 'true' || hit.getAttribute('aria-checked') === 'true' || hit.getAttribute('aria-selected') === 'true' ||
+                    /(^|[\s_-])(selected|active|checked|pressed)([\s_-]|$)/i.test(cls);
+                found.push(nm + ': present, ' + (sel ? 'looks selected' : 'not selected') + ' <' + describeEl(hit) + ' aria-pressed=' + hit.getAttribute('aria-pressed') + ' aria-selected=' + hit.getAttribute('aria-selected') + '>');
+            });
+            return 'toggle buttons: ' + found.join(' | ');
+        });
+        sec('counts', function () {
+            var sels = [['table', 'table'], ['tr', 'tr'], ['th', 'th'], ['td', 'td'], ['role=row', '[role="row"]'], ['role=gridcell', '[role="gridcell"]'],
+                ['role=columnheader', '[role="columnheader"]'], ['role=treegrid', '[role="treegrid"]'], ['role=grid', '[role="grid"]'], ['canvas', 'canvas'], ['iframes', 'iframe']];
+            var parts = sels.map(function (p) { return p[0] + '=' + qsaDeep(document, p[1]).length; });
+            var roots = allRoots(document).slice(1);
+            parts.push('open shadow roots=' + roots.length + (roots.length ? ' (hosts: ' + roots.slice(0, 10).map(function (r) { return r.host.tagName.toLowerCase(); }).join(', ') + ')' : ''));
+            return 'counts: ' + parts.join(', ');
+        });
+        sec('class families', function () {
+            var fams = [['ag-', false], ['MuiDataGrid', false], ['rdt_', false], ['table', true]], out = {}, els = qsaDeep(document, '[class]');
+            els.forEach(function (e) {
+                if (isOurs(e)) return;
+                attrClass(e).split(/\s+/).forEach(function (tk) {
+                    if (!tk) return;
+                    fams.forEach(function (f) {
+                        if ((f[1] ? tk.toLowerCase() : tk).indexOf(f[0]) >= 0) {
+                            var o = out[f[0]] || (out[f[0]] = { n: 0, set: [] });
+                            o.n++;
+                            var k = tk.slice(0, 24);
+                            if (o.set.indexOf(k) < 0 && o.set.length < 8) o.set.push(k);
+                        }
+                    });
+                });
+            });
+            var parts = fams.map(function (f) { var o = out[f[0]]; return f[0] + ': ' + (o ? o.n + ' [' + o.set.join(', ') + ']' : 'none'); });
+            return 'class families: ' + parts.join(' | ');
+        });
+        sec('iframes', function () {
+            var frames = qsaDeep(document, 'iframe'), lines = [];
+            frames.slice(0, 5).forEach(function (f, i) {
+                try {
+                    var d = f.contentDocument;
+                    if (!d) { lines.push('iframe ' + (i + 1) + ': not readable (cross-origin or not loaded)'); return; }
+                    lines.push('iframe ' + (i + 1) + ': same-origin, text "Recursive Report Defects": ' + (d.body && (d.body.textContent || '').indexOf('Recursive Report Defects') >= 0 ? 'yes' : 'no') +
+                        ', table with Associate header: ' + (docHasTable(d) ? 'yes' : 'no') + ', rows seen: ' + d.querySelectorAll(ROW_SEL).length);
+                } catch (e) { lines.push('iframe ' + (i + 1) + ': not readable (cross-origin)'); }
+            });
+            return 'iframes: ' + frames.length + (lines.length ? '\n' + lines.join('\n') : '');
+        });
+        sec('table container', function () {
+            return 'table container: ' + (tbl ? (tbl.headerRow ? describeEl(tbl.container.tagName ? tbl.container : tbl.container.host) : 'no header row; searched the whole page' + (tbl.generic ? ' (generic rows)' : '')) : 'not found');
+        });
+        sec('header texts', function () {
+            return 'header texts: ' + (tbl && tbl.headerRow ? tbl.headers.join(' | ') : 'none (no row has both "Associate" and "Total Defects")');
+        });
+        sec('header elements', function () {
+            var cands = qsaDeep(document, '*').filter(function (e) {
+                if (isOurs(e) || e.childElementCount > 3) return false;
+                var t = norm(e.textContent);
+                if (e.matches('th,[role="columnheader"]')) return t.length > 0 && t.length <= 40;
+                return HEADER_NAMES.indexOf(t) >= 0;
+            });
+            cands = cands.filter(function (e) { return !cands.some(function (o) { return o !== e && e.contains(o) && norm(o.textContent) === norm(e.textContent); }); });
+            var lines = cands.slice(0, 20).map(function (e) {
+                return '  "' + norm(e.textContent) + '" <' + describeEl(e) + '> parents: ' + chain(e, 6);
+            });
+            return 'visible header elements: ' + cands.length + (lines.length ? '\n' + lines.join('\n') : '');
+        });
+        sec('rows by finder', function () {
+            var subs = 0;
+            assoc.forEach(function (a) { subs += a.ag ? agChildren(loc.grid, a.rec).defects.length : subRowsFor(a.row, tbl).length; });
+            return 'rows by finder: tr=' + document.querySelectorAll('tr').length + ', role=row=' + document.querySelectorAll('[role="row"]').length +
+                ', th/columnheader=' + document.querySelectorAll('th,[role="columnheader"]').length +
+                ', associate rows=' + assoc.length + ', defect sub-rows=' + subs;
+        });
+        sec('rejections', function () {
+            if (loc && loc.strategy === 'ag-grid') return 'rows accepted: ' + assoc.length + ' (ag-grid associate rows; the generic finder was not needed)';
+            var c = classifyRows(tbl), keys = Object.keys(c.reasons);
+            return 'rows accepted: ' + c.accepted + '; rejected: ' + (keys.length ? keys.map(function (k) { return k + '=' + c.reasons[k]; }).join(', ') : 'none');
+        });
+        sec('login links', function () {
+            var seen = [], items = [];
+            assoc.forEach(function (a) { items.push({ el: a.anchor, row: a.row }); });
+            qsaDeep(document, 'a').forEach(function (a) {
+                if (items.length >= 3 || isOurs(a) || !LOGIN_RE.test(norm(a.textContent)) || !isLogin(norm(a.textContent))) return;
+                var r = rowLikeAncestor(a);
+                if (r) items.push({ el: a, row: r });
+            });
+            var lines = [];
+            items.forEach(function (it) {
+                if (lines.length >= 3 || seen.indexOf(it.el) >= 0) return;
+                seen.push(it.el);
+                lines.push('  login ' + norm(it.el.textContent) + ' <' + describeEl(it.el) + '> parents: ' + chain(it.el, 6) +
+                    '\n    expand control: ' + expandInfo(it.el, it.row) + '\n    next 3 sibling rows: ' + nextRows(it.row, 3));
+            });
+            return 'login links (first 3): ' + lines.length + (lines.length ? '\n' + lines.join('\n') : '');
+        });
+        sec('first associate row', function () {
+            if (assoc.length) return 'first associate row: ' + strip(assoc[0].row, { header: false, login: assoc[0].login }, 0);
+            if (tbl && tbl.headerRow) return 'first associate row: none; header row: ' + strip(tbl.headerRow, { header: true, login: '' }, 0);
+            return null;
+        });
+        sec('clicked row', function () {
+            var clicked = clickedLogin && assoc.filter(function (a) { return a.login === clickedLogin; })[0];
+            if (!clicked) return null;
+            if (clicked.ag) return 'clicked row (' + clickedLogin + ') expand icon: ' + describeEl(agExpander(clicked.rec)) + ' state=' + clicked.rec.state;
+            var ar = findArrow(clicked);
+            return 'clicked row (' + clickedLogin + ') next siblings: ' + nextRows(clicked.row, 3) +
+                '\nclicked row arrow element: ' + (ar ? describeEl(ar) + ' aria-expanded=' + ar.getAttribute('aria-expanded') : 'not found');
+        });
+        return scrub(L.join('\n'));
+    }
+
+    // ------------------------------------------------------------------ button actions
+    var busy = {}, lastClickedLogin = '';
+    function failToast(login) {
+        toast('Could not read ' + login + "'s defects. Expand the row and try the DIRE button on a defect row.", { diag: function () { return buildDiagnostics(login); } });
+    }
+    function waitForDefects(login, ms, cb) {
+        var done = false, mo = null, timer = 0;
+        function finish(res) {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            if (mo) mo.disconnect();
+            cb(res);
+        }
+        function check() { var r = readDefects(login); if (r.defects.length) finish(r); }
+        mo = new MutationObserver(check);
+        mo.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-expanded'] });
+        allRoots(document).slice(1).forEach(function (sr) { mo.observe(sr, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-expanded'] }); });
+        timer = setTimeout(function () { finish(readDefects(login)); }, ms);
+        check();
+    }
+    function resolveAndOpen(btn, login, defects) {
+        var pick = chooseHighest(defects.map(function (d) { return { label: d.label, count: d.count }; }));
+        if (pick.kind === 'single') {
+            var d = pick.top[0], res = openLabel(d.label);
+            log('click login=' + login + ' label=' + d.label + ' count=' + d.count + ' -> ' + res);
+        } else if (pick.kind === 'tie') {
+            log('click login=' + login + ' label=' + pick.top.map(function (x) { return x.label; }).join('/') + ' count=' + pick.top[0].count + ' -> popover');
+            showPopover(btn, login, pick.top, function (d) {
+                var res = openLabel(d.label);
+                log('click login=' + login + ' label=' + d.label + ' count=' + d.count + ' -> ' + res);
+            });
+        } else if (pick.kind === 'only-drift') {
+            log('click login=' + login + ' label=DRIFT count=- -> failed');
+            toast('Only DRIFT was found for ' + login + '. The guide does not use DRIFT as the highest defect. Use the DIRE button on the DRIFT row if you want it.', { ms: 6000 });
+        } else {
+            log('click login=' + login + ' label=- count=0 -> failed');
+            failToast(login);
+        }
+    }
+    // AG Grid: wait (one observer, no polling) for the child rows of an associate. Collapsed intermediate groups that
+    // show up are expanded too (at most 2 extra levels). Gives up after AG_WAIT_MS in total (first rows: WAIT_MS).
+    function waitForAgChildren(login, cb) {
+        var done = false, mo = null, t1 = 0, t2 = 0, batches = 0, clicked = {};
+        function finish() {
+            if (done) return;
+            done = true;
+            clearTimeout(t1);
+            clearTimeout(t2);
+            if (mo) mo.disconnect();
+            cb(readDefects(login));
+        }
+        function check() {
+            if (done) return;
+            var r = readDefects(login);
+            if (!r.found) return;
+            // A group is identified by its row-id (stable); the row-index shifts when a group above it opens.
+            var fresh = r.pending.filter(function (p) { return !clicked[p.id]; });
+            if (fresh.length && batches < AG_EXTRA_LEVELS) {
+                batches++;
+                fresh.forEach(function (p) { clicked[p.id] = true; var ic = agExpander(p); if (ic) { try { clickEl(ic); } catch (e) { /* ignore */ } } });
+            }
+            if (r.defects.length && !r.pending.length) finish();
+        }
+        mo = new MutationObserver(check);
+        var opts = { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class', 'aria-expanded', 'row-index'] };
+        mo.observe(document.body, opts);
+        allRoots(document).slice(1).forEach(function (sr) { mo.observe(sr, opts); });
+        t1 = setTimeout(function () { if (!batches) finish(); }, WAIT_MS);
+        t2 = setTimeout(finish, AG_WAIT_MS);
+        check();
+    }
+    function onAssocClick(btn) {
+        var login = btn.getAttribute('data-login');
+        if (busy[login]) return;
+        closePopover();
+        lastClickedLogin = login;
+        var r = readDefects(login);
+        if (r.defects.length && !(r.pending && r.pending.length)) { resolveAndOpen(btn, login, r.defects); return; }
+        if (!r.found) { log('click login=' + login + ' label=- count=0 -> failed'); failToast(login); return; }
+        if (r.ag) {
+            busy[login] = true;
+            btn.disabled = true;
+            if (!r.defects.length && r.state !== 'expanded') {
+                var icon = agExpander(r.rec);
+                if (!icon) { busy[login] = false; btn.disabled = false; log('click login=' + login + ' label=- count=0 -> failed'); failToast(login); return; }
+                clickEl(icon);
+            }
+            waitForAgChildren(login, function (res) {
+                busy[login] = false;
+                btn.disabled = false;
+                if (res.defects.length) resolveAndOpen(btn, login, res.defects);
+                else { log('click login=' + login + ' label=- count=0 -> failed'); failToast(login); }
+            });
+            return;
+        }
+        busy[login] = true;
+        btn.disabled = true;
+        // Only click the arrow when the row is not already (being) expanded.
+        if (!r.expanded) {
+            var arrow = findArrow(r.assoc);
+            if (!arrow) { busy[login] = false; btn.disabled = false; log('click login=' + login + ' label=- count=0 -> failed'); failToast(login); return; }
+            clickEl(arrow);
+        }
+        waitForDefects(login, WAIT_MS, function (res) {
+            busy[login] = false;
+            btn.disabled = false;
+            if (res.defects.length) resolveAndOpen(btn, login, res.defects);
+            else { log('click login=' + login + ' label=- count=0 -> failed'); failToast(login); }
+        });
+    }
+    function onSubClick(btn) {
+        var label = btn.getAttribute('data-label'), login = btn.getAttribute('data-login') || '-';
+        var count = btn.getAttribute('data-count') || '-';
+        closePopover();
+        var res = openLabel(label);
+        log('click login=' + login + ' label=' + label + ' count=' + count + ' -> ' + res);
+        if (label === 'DRIFT') toast('Guide: DRIFT is not an associate-caused defect');
+    }
+    function makeButton(kind, login, label, count) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'bdire-btn';
+        b.textContent = 'DIRE';
+        b.setAttribute('data-bdire-btn', kind);
+        b.setAttribute('data-login', login || '');
+        var text;
+        if (kind === 'assoc') text = 'Open the DIRE page for ' + login + "'s highest defect";
+        else { text = 'Open the DIRE page for ' + label; b.setAttribute('data-label', label); b.setAttribute('data-count', String(count)); }
+        b.title = text;
+        b.setAttribute('aria-label', text);
+        b.addEventListener('click', function (e) {
+            e.stopPropagation();
+            e.preventDefault();
+            if (kind === 'assoc') onAssocClick(b); else onSubClick(b);
+        });
+        b.addEventListener('keydown', function (e) { e.stopPropagation(); });
+        return b;
+    }
+
+    // ------------------------------------------------------------------ always-visible UI: life sign, pill, notice
+    var uiUp = false, lifeEl = null, lifeUpdated = false, noticeShown = false, noticeTimer = 0;
+    function ensurePill() {
+        if (document.getElementById('bdire-pill')) return;
+        ensureStyle();
+        var b = document.createElement('button');
+        b.id = 'bdire-pill';
+        b.type = 'button';
+        b.className = 'bdire-pill';
+        b.textContent = 'DIRE?';
+        b.setAttribute('data-bdire-ui', '1');
+        b.setAttribute('aria-label', 'DIRE helper diagnostics');
+        b.title = 'Copy DIRE helper diagnostics';
+        b.style.cssText = 'position:fixed;right:8px;bottom:0;z-index:2147483646;height:22px;min-width:40px;margin:0;padding:0 6px;box-sizing:border-box;' +
+            'font:bold 11px/20px Arial,sans-serif;color:#fff;background:#232f3e;border:1px solid #0e7490;border-bottom:0;border-radius:4px 4px 0 0;opacity:.35;cursor:pointer;';
+        b.addEventListener('click', function (e) {
+            e.stopPropagation();
+            e.preventDefault();
+            var txt;
+            try { txt = buildDiagnostics(); } catch (x) { txt = 'diagnostics failed: ' + (x && x.message); }
+            copyText(txt, function (ok) { toast(ok ? 'Diagnostics copied, paste it into the chat' : 'Could not copy automatically. Allow clipboard access and click DIRE? again.'); });
+        });
+        b.addEventListener('keydown', function (e) { e.stopPropagation(); });
+        document.body.appendChild(b);
+    }
+    function removeEl(id) { var e = document.getElementById(id); if (e && e.parentNode) e.parentNode.removeChild(e); }
+    function bringUp(n) {
+        uiUp = true;
+        lifeUpdated = n > 0;
+        try { console.log(TAG + ' v' + VERSION + ' loaded (beacon page: yes, rows found: ' + n + ')'); } catch (e) { /* ignore */ }
+        ensurePill();
+        lifeEl = toast('DIRE helper v' + VERSION + ' active (Beacon, rows found: ' + n + ')', { ms: LIFE_MS });
+    }
+    function updateLife(n) {
+        if (lifeUpdated || n < 1) return;
+        lifeUpdated = true;
+        if (lifeEl && lifeEl === toastEl && lifeEl.parentNode && lifeEl.firstChild) {
+            lifeEl.firstChild.textContent = 'DIRE helper v' + VERSION + ' active (Beacon, rows found: ' + n + ')';
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(hideToast, LIFE_MS);
+        }
+    }
+    function seemsTable() {
+        if (qsaDeep(document, TABLE_SEL).length) return true;
+        return !!(document.body && (document.body.textContent || '').indexOf('Total Defects') >= 0);
+    }
+    function showNotice() {
+        noticeShown = true;
+        ensureStyle();
+        var d = document.createElement('div');
+        d.id = 'bdire-notice';
+        d.className = 'bdire-notice';
+        d.setAttribute('data-bdire-ui', '1');
+        d.setAttribute('role', 'status');
+        d.setAttribute('aria-live', 'polite');
+        d.style.cssText = 'position:fixed;right:8px;bottom:28px;z-index:2147483646;max-width:260px;padding:6px 26px 6px 8px;background:#232f3e;color:#fff;' +
+            'font:12px/1.4 Arial,sans-serif;border-radius:4px;box-shadow:0 2px 6px rgba(0,0,0,.3);';
+        var m = document.createElement('span');
+        m.textContent = 'DIRE helper could not find the associate rows. Click DIRE? to copy diagnostics.';
+        d.appendChild(m);
+        var x = document.createElement('button');
+        x.type = 'button';
+        x.textContent = '\u00d7';
+        x.setAttribute('aria-label', 'Dismiss');
+        x.style.cssText = 'position:absolute;top:2px;right:4px;padding:0 4px;font:bold 14px/16px Arial,sans-serif;color:#fff;background:transparent;border:0;cursor:pointer;';
+        x.addEventListener('click', function (e) { e.stopPropagation(); removeEl('bdire-notice'); });
+        d.appendChild(x);
+        document.body.appendChild(d);
+    }
+    function maybeNotice(n) {
+        if (n > 0) { removeEl('bdire-notice'); return; }
+        if (noticeShown || noticeTimer || !seemsTable()) return;
+        // Give a slow render time to produce rows before complaining; one timer, no polling.
+        noticeTimer = setTimeout(function () {
+            noticeTimer = 0;
+            if (noticeShown || !uiUp) return;
+            var cnt = 0;
+            try { cnt = locate(document).assoc.length; } catch (e) { cnt = 0; }
+            if (cnt === 0 && seemsTable()) showNotice();
+        }, NOTICE_DELAY_MS);
+    }
+
+    // ------------------------------------------------------------------ scanning (idempotent)
+    var firstScanLogged = false, tableSeen = false;
+    function removeAllButtons() {
+        var all = qsaDeep(document, '[data-bdire-btn]');
+        for (var i = 0; i < all.length; i++) all[i].parentNode.removeChild(all[i]);
+        var rows = qsaDeep(document, '[data-bdire-row]');
+        for (var j = 0; j < rows.length; j++) rows[j].removeAttribute('data-bdire-row');
+    }
+    function teardown() {
+        if (qsaDeep(document, '[data-bdire-btn]').length) removeAllButtons();
+        removeEl('bdire-pill');
+        removeEl('bdire-notice');
+        clearTimeout(noticeTimer);
+        noticeTimer = 0;
+        if (uiUp && lifeEl && lifeEl === toastEl) hideToast();
+        uiUp = false;
+        lifeEl = null;
+        lifeUpdated = false;
+    }
+    function placeGenericButtons(tbl, assoc, keep) {
+        var subs = 0;
+        assoc.forEach(function (a) {
+            var btn = a.row.querySelector('[data-bdire-btn="assoc"]');
+            if (btn && btn.getAttribute('data-login') !== a.login) { btn.parentNode.removeChild(btn); btn = null; }
+            if (!btn) {
+                btn = makeButton('assoc', a.login);
+                if (a.anchor && a.anchor.parentNode && a.cell.contains(a.anchor)) a.anchor.insertAdjacentElement('afterend', btn);
+                else a.cell.appendChild(btn);
+                styleInShadow(btn);
+            }
+            a.row.setAttribute('data-bdire-row', a.login);
+            keep.push(btn);
+            var list = subRowsFor(a.row, tbl);
+            list.forEach(function (d) {
+                subs++;
+                var existing = null, bs = d.row.querySelectorAll('[data-bdire-btn="sub"]');
+                for (var i = 0; i < bs.length; i++) if (bs[i].getAttribute('data-label') === d.label) { existing = bs[i]; break; }
+                if (!existing) {
+                    existing = makeButton('sub', a.login, d.label, d.count);
+                    var multi = defectPairs(d.row).length > 1;
+                    var cell = d.leaf;
+                    while (cell.parentElement && cell.parentElement !== d.row && !cell.matches(CELL_SEL)) cell = cell.parentElement;
+                    if (multi) d.leaf.insertAdjacentElement('afterend', existing);
+                    else if (cell === d.row) d.leaf.insertAdjacentElement('afterend', existing);
+                    else cell.appendChild(existing);
+                    styleInShadow(existing);
+                } else {
+                    existing.setAttribute('data-count', String(d.count));
+                    existing.setAttribute('data-login', a.login);
+                }
+                keep.push(existing);
+            });
+        });
+        return subs;
+    }
+    // AG Grid cells are absolutely positioned by the grid, so a button inside one is pinned with position:absolute and
+    // never shifts the layout. In a narrow pinned column (under about 150 px) the button gets smaller.
+    function fitAgButton(cell, btn) {
+        var pos = '';
+        try { pos = window.getComputedStyle(cell).position; } catch (e) { pos = ''; }
+        if (!pos || pos === 'static') cell.style.position = 'relative';
+        var w = 0;
+        try { w = cell.getBoundingClientRect().width; } catch (e) { w = 0; }
+        var narrow = w > 0 && w < 150;
+        if (btn.classList.contains('bdire-narrow') !== narrow) btn.classList.toggle('bdire-narrow', narrow);
+    }
+    function agButton(kind, login, label, count) {
+        var b = makeButton(kind, login, label, count);
+        b.classList.add('bdire-abs');
+        return b;
+    }
+    function placeAgButtons(loc, keep) {
+        var subs = 0;
+        loc.assoc.forEach(function (a) {
+            var cell = a.cell, btn = cell.querySelector('[data-bdire-btn="assoc"]');
+            // The button is a sibling of .ag-cell-wrapper inside the gridcell; never inside the login link.
+            if (btn && (btn.getAttribute('data-login') !== a.login || btn.parentNode !== cell)) { btn.parentNode.removeChild(btn); btn = null; }
+            if (!btn) {
+                btn = agButton('assoc', a.login);
+                var wrap = cell.querySelector('.ag-cell-wrapper');
+                if (wrap && wrap.parentNode === cell) wrap.insertAdjacentElement('afterend', btn);
+                else cell.appendChild(btn);
+                styleInShadow(btn);
+            }
+            fitAgButton(cell, btn);
+            a.row.setAttribute('data-bdire-row', a.login);
+            keep.push(btn);
+            agChildren(loc.grid, a.rec).defects.forEach(function (d) {
+                if (!d.cell) return;
+                subs++;
+                var ex = d.cell.querySelector('[data-bdire-btn="sub"]');
+                if (ex && (ex.getAttribute('data-label') !== d.label || ex.parentNode !== d.cell)) { ex.parentNode.removeChild(ex); ex = null; }
+                if (!ex) {
+                    ex = agButton('sub', a.login, d.label, d.count);
+                    d.cell.appendChild(ex);
+                    styleInShadow(ex);
+                } else {
+                    ex.setAttribute('data-count', String(d.count));
+                    ex.setAttribute('data-login', a.login);
+                }
+                fitAgButton(d.cell, ex);
+                keep.push(ex);
+            });
+        });
+        return subs;
+    }    function scan() {
+        if (!active()) { teardown(); return { assoc: 0, subs: 0 }; }
+        ensureStyle();
+        var loc = locate(document), assoc = loc.assoc, tbl = loc.tbl || loc.grid, subs = 0, keep = [];
+        if (!uiUp) bringUp(assoc.length);
+        if (loc.strategy === 'ag-grid') subs = placeAgButtons(loc, keep);
+        else subs = placeGenericButtons(loc.tbl, assoc, keep);
+        // Remove buttons that no longer belong to a current row (sorting, paging, re-render).
+        var all = qsaDeep(document, '[data-bdire-btn]');
+        for (var k = 0; k < all.length; k++) if (keep.indexOf(all[k]) < 0 && all[k].parentNode) all[k].parentNode.removeChild(all[k]);
+        var marked = qsaDeep(document, '[data-bdire-row]');
+        for (var m = 0; m < marked.length; m++) if (!marked[m].querySelector('[data-bdire-btn="assoc"]')) marked[m].removeAttribute('data-bdire-row');
+        if (!firstScanLogged || (tbl && !tableSeen)) {
+            log('scan: table found: ' + (tbl ? 'yes' : 'no') + ', associate rows: ' + assoc.length + ', sub-rows: ' + subs);
+            firstScanLogged = true;
+        }
+        if (tbl) tableSeen = true;
+        updateLife(assoc.length);
+        maybeNotice(assoc.length);
+        observeShadows();
+        return { assoc: assoc.length, subs: subs };
+    }
+    function styleInShadow(el) {
+        var rn = el.getRootNode && el.getRootNode();
+        if (rn && rn !== document && rn.nodeType === 11) ensureStyle(rn);
+    }
+
+    // ------------------------------------------------------------------ lifecycle
+    function isBeaconPath() {
+        var p;
+        try { p = String(location.pathname); } catch (e) { return false; } // a detached frame has no location
+        if (IN_FRAME && p.indexOf('/beacon/') < 0) { try { p = String(window.parent.location.pathname); } catch (e) { /* cross-origin parent */ } }
+        return p.indexOf('/beacon/') >= 0;
+    }
+    // In the top window: a same-origin child frame that already holds the report gets the UI instead.
+    function childFrameHasTable() {
+        if (IN_FRAME) return false;
+        var frames = qsaDeep(document, 'iframe');
+        for (var i = 0; i < frames.length; i++) {
+            try {
+                var d = frames[i].contentDocument;
+                if (d && /^https?:/.test(String(d.location && d.location.href)) && docQualifies(d)) return true;
+            } catch (e) { /* cross-origin */ }
+        }
+        return false;
+    }
+    function active() {
+        if (!isBeaconPath()) return false;
+        if (IN_FRAME) return docQualifies(document);
+        return !childFrameHasTable();
+    }
+    var observer = null, scanTimer = 0, observed = [];
+    var OBS_OPTS = { childList: true, subtree: true, characterData: true };
+    function observeShadows() {
+        if (!observer) return;
+        allRoots(document).slice(1).forEach(function (sr) {
+            if (observed.indexOf(sr) < 0) { observed.push(sr); observer.observe(sr, OBS_OPTS); }
+        });
+    }
+    function schedule() {
+        if (scanTimer) return;
+        scanTimer = setTimeout(function () { scanTimer = 0; try { scan(); } catch (e) { if (uiUp) log('scan error: ' + (e && e.message)); } }, SCAN_DELAY_MS);
+    }
+    function start() {
+        if (observer || !document.body) return;
+        observer = new MutationObserver(function (records) {
+            if (!isBeaconPath() && !uiUp && !document.querySelector('[data-bdire-btn]')) return;
+            for (var i = 0; i < records.length; i++) {
+                var tg = records[i].target;
+                var el = tg.nodeType === 1 ? tg : tg.parentElement;
+                if (el && el.closest && (el.closest('[data-bdire-ui]') || (el.closest('svg') && !el.closest(ROW_SEL)))) continue; // our own UI and chart animation
+                schedule();
+                return;
+            }
+        });
+        observer.observe(document.body, OBS_OPTS);
+        observed = [];
+    }
+    function stop() {
+        if (observer) observer.disconnect();
+        observer = null;
+        observed = [];
+        clearTimeout(scanTimer);
+        scanTimer = 0;
+        clearTimeout(noticeTimer);
+        noticeTimer = 0;
+        clearTimeout(toastTimer);
+        closePopover();
+    }
+    function init() {
+        start();
+        try { scan(); } catch (e) { if (uiUp) log('scan error: ' + (e && e.message)); }
+    }
+    window.addEventListener('pagehide', stop);
+    window.addEventListener('pageshow', function (e) { if (e && e.persisted) { start(); schedule(); } });
+
+    if (typeof window.__BDIRE_TEST__ === 'object' && window.__BDIRE_TEST__) {
+        window.__BDIRE_TEST__.api = {
+            VERSION: VERSION, CATEGORIES: CATEGORIES, isLogin: isLogin, isLabel: isLabel, pickSiteCode: pickSiteCode, durableUrl: durableUrl,
+            chooseHighest: chooseHighest, mergeDefects: mergeDefects, findAgGrid: findAgGrid, locate: locate, findTable: findTable, associateRows: associateRows, subRowsFor: subRowsFor,
+            findArrow: findArrow, scan: scan, buildDiagnostics: buildDiagnostics, isStarted: function () { return !!observer; }, stop: stop
+        };
+    }
+    init();
+})();
+
+// ===== END PART 2 =====
+    }
+})();
