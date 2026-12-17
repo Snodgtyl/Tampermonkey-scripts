@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDC Sync Board
 // @namespace    https://fclm-portal.amazon.com
-// @version      15.68.48
+// @version      15.68.49
 // @description  Full shift sync board dashboard on FCLM - IB/OB/Sort metrics, CPLH, Support Teams
 // @author       snodgtyl
 // @updateURL    https://raw.githubusercontent.com/Snodgtyl/Tampermonkey-scripts/main/SDCSyncBoard.user.js
@@ -345,7 +345,7 @@ const FASTSTART_LOG_KEY='syncboard_fastStartLog_v1';
 // as the SOS / Fast Start posts (no Google, no third-party storage — Amazon-friendly). The URL is
 // baked in as the DEFAULT so tracking runs for every user with no Settings step; a Settings field
 // remains an optional per-browser override. Blank = tracking disabled. ---
-const SB_VERSION='15.68.48';   // keep in sync with the @version header; recorded on each usage ping
+const SB_VERSION='15.68.49';   // keep in sync with the @version header; recorded on each usage ping
 // (15.68.30) TO Fluid Load Rate (JPH) cap: a rate above this is a nonsense value (new KRB3 process) and shows as a dash; never used for planner math.
 const SB_FLOAD_RATE_MAX=1500;
 function sbFloadRateOk(v){return typeof v==='number'&&isFinite(v)&&v>0&&v<=SB_FLOAD_RATE_MAX;}
@@ -16765,7 +16765,7 @@ function lbSectionHtml(label,checked,rows,failed){
     if(failed)h+='<div style="padding:4px 0;color:#c62828;">'+failed+' associate page(s) failed to load.</div>';
     if(!rows.length)h+='<div style="padding:8px;color:#2e7d32;font-weight:700;">\u2713 No late breaks found.</div>';
     else h+='<table class="metrics-table fs-detail-table"><thead><tr><th>#</th><th>Name</th><th>Login</th><th>Start</th><th>End</th><th>Duration</th></tr></thead><tbody>'+
-        rows.map((r,i)=>'<tr class="'+(r.dur>=3600?'fs-row-over':'fs-row-ok')+'"><td>'+(i+1)+'</td><td><a href="'+lbEsc(r.aa.href)+'" target="_blank" rel="noopener">'+lbEsc(r.aa.name)+'</a></td><td>'+lbEsc(r.aa.login||'')+'</td><td>'+lbEsc(r.start)+'</td><td>'+lbEsc(r.end)+'</td><td style="font-weight:700;">'+lbFmt(r.dur)+(r.bars>1?' <span style="font-size:10px;color:#888;">('+r.bars+' bars)</span>':'')+'</td></tr>').join('')+
+        rows.map((r,i)=>'<tr style="background:#fde0dc;color:#7a1f1f;"><td>'+(i+1)+'</td><td><a href="'+lbEsc(r.aa.href)+'" target="_blank" rel="noopener">'+lbEsc(r.aa.name)+'</a></td><td>'+lbEsc(r.aa.login||'')+'</td><td>'+lbEsc(r.start)+'</td><td>'+lbEsc(r.end)+'</td><td style="font-weight:700;">'+lbFmt(r.dur)+(r.bars>1?' <span style="font-size:10px;color:#888;">('+r.bars+' bars)</span>':'')+'</td></tr>').join('')+
         '</tbody></table>';
     return h+'</section>';
 }
@@ -16797,8 +16797,7 @@ async function fetchLateBreaks(){
         content.innerHTML='<div style="padding:14px;background:#fff3e0;border-radius:6px;font-size:14px;"><b>Not available yet.</b> Late breaks can be checked once the 2nd break is over and P3 has started (after <b>'+hmD(bw.breakEnd)+'</b>). Click Late Breaks again then.</div>';
         lbStatus('','info');return;
     }
-    const stillOpen=bw&&Date.now()<bw.breakEnd.getTime()+LB_POST_MIN*60000;
-    if(note)note.innerHTML='<b>'+lbEsc(site)+'</b> \u00b7 '+lbEsc(pick.type)+' \u00b7 2nd break <b>'+hm(brk.sh,brk.sm)+'\u2013'+hm(brk.eh,brk.em)+'</b> \u00b7 idle break over 35 min starting <b>'+sec2hm(wFrom)+'\u2013'+sec2hm(wTo)+'</b>'+(stillOpen?' \u00b7 <b style="color:#e65100;">window still open until '+hmD(new Date(bw.breakEnd.getTime()+LB_POST_MIN*60000))+': AAs still returning from break may be missed, run again after that</b>':'');
+    if(note)note.innerHTML='<b>'+lbEsc(site)+'</b> \u00b7 '+lbEsc(pick.type)+' \u00b7 2nd break <b>'+hm(brk.sh,brk.sm)+'\u2013'+hm(brk.eh,brk.em)+'</b> \u00b7 idle break over 35 min starting <b>'+sec2hm(wFrom)+'\u2013'+sec2hm(wTo)+'</b>';
     // Report window = the shift's full window on the shift's start day (like the Sync tab)
     const full=sched.full,fs=full.sh*60+full.sm,fe=full.eh*60+full.em,crosses=fe<fs;
     const sDate=new Date(sosDate);sDate.setHours(0,0,0,0);
