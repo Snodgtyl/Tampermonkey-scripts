@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDC Sync Board
 // @namespace    https://fclm-portal.amazon.com
-// @version      15.68.43
+// @version      15.68.45
 // @description  Full shift sync board dashboard on FCLM - IB/OB/Sort metrics, CPLH, Support Teams
 // @author       snodgtyl
 // @updateURL    https://raw.githubusercontent.com/Snodgtyl/Tampermonkey-scripts/main/SDCSyncBoard.user.js
@@ -345,7 +345,7 @@ const FASTSTART_LOG_KEY='syncboard_fastStartLog_v1';
 // as the SOS / Fast Start posts (no Google, no third-party storage — Amazon-friendly). The URL is
 // baked in as the DEFAULT so tracking runs for every user with no Settings step; a Settings field
 // remains an optional per-browser override. Blank = tracking disabled. ---
-const SB_VERSION='15.68.43';   // keep in sync with the @version header; recorded on each usage ping
+const SB_VERSION='15.68.45';   // keep in sync with the @version header; recorded on each usage ping
 // (15.68.30) TO Fluid Load Rate (JPH) cap: a rate above this is a nonsense value (new KRB3 process) and shows as a dash; never used for planner math.
 const SB_FLOAD_RATE_MAX=1500;
 function sbFloadRateOk(v){return typeof v==='number'&&isFinite(v)&&v>0&&v<=SB_FLOAD_RATE_MAX;}
@@ -6300,6 +6300,92 @@ function fetchAlpsBacklogDays(site,selection,dateList){
         return p;
     }catch(e){console.warn('[SB-BacklogDays] fetchAlpsBacklogDays error: '+e.message);return Promise.resolve(fresh());}
 }
+// ================= (15.68.45) EOS WASH SHIFT ACCURACY: ALPS "SHOW HOURS" (S1 HOURS) =================
+// Plan side of the "IB / DA / ICQA S1 Hours" rows: ALPS dailyView getPlanSelectionData of the S1 (stable weekly)
+// plan, Day|Night section > Hours > Show Hours > Forecast, in the column of the shift's start date (ALPS "Night" on
+// date D is the night that STARTS on D). Selections: IB inbound-joint, DA daOBDA-transferOut, ICQA support.
+// withUserOverrides=true = the numbers the ALPS page shows (e.g. IB Day 12/17 = 311). Read-only, KRB3 EOS Wash only.
+// ==== SHOWHRS PURE (tested) ====
+function sbShowHoursForecast(data,dayOrNight,dateISO){
+    const nm=s=>String(s==null?'':s).toLowerCase().trim().replace(/\s+/g,' ');
+    const num=c=>{let v=c;if(v&&typeof v==='object'){v=v.value;if(v&&typeof v==='object')v=v.parsedValue;}if(typeof v==='number')return isNaN(v)?null:v;if(typeof v==='string'){const x=parseFloat(v.replace(/,/g,''));return isNaN(x)?null:x;}return null;};
+    if(!Array.isArray(data))return{val:null,reason:'response is not an array'};
+    const want=nm(dayOrNight);let section=null;
+    for(const el of data){
+        if(!el)continue;
+        if(Array.isArray(el.Metric)){for(const r of el.Metric){if(r&&nm(r.header)===want){section=r;break;}}}
+        if(!section&&nm(el.header)===want)section=el;
+        if(section)break;
+    }
+    if(!section)return{val:null,reason:'section "'+dayOrNight+'" not found'};
+    const find=(node,h)=>{for(const s of (Array.isArray(node&&node.subRows)?node.subRows:[])){if(s&&nm(s.header)===h)return s;const f=find(s,h);if(f)return f;}return null;};
+    const hours=find(section,'hours');
+    const show=hours?find(hours,'show hours'):find(section,'show hours');
+    if(!show)return{val:null,reason:'"Show Hours" not found under '+dayOrNight};
+    const fc=(Array.isArray(show.subRows)?show.subRows:[]).find(s=>s&&nm(s.header)==='forecast');
+    if(!fc)return{val:null,reason:'"Forecast" not found under Show Hours'};
+    const v=num(fc[dateISO]);
+    return{val:v,reason:v==null?'no value for '+dateISO:null};
+}
+// ==== END SHOWHRS PURE ====
+const SB_SHOWHRS_SEL={ib:'inbound-joint',da:'daOBDA-transferOut',icqa:'support'};
+// Resolves {ib,da,icqa,planId}: numbers (hours) or null. Never rejects. One hidden-iframe session refresh + retry on auth failure.
+function fetchAlpsShowHours(site,dayOrNight,dateISO){
+    const S=String(site||'').toUpperCase();
+    const fresh=(planId)=>({ib:null,da:null,icqa:null,planId:planId||null});
+    if(!S||!dateISO)return Promise.resolve(fresh());
+    const withTimeout=(p,ms)=>new Promise(res=>{const t=setTimeout(()=>res(null),ms);Promise.resolve(p).then(v=>{clearTimeout(t);res(v);},()=>{clearTimeout(t);res(null);});});
+    const liveFallback=()=>new Promise(res=>{
+        try{GM_xmlhttpRequest({method:'GET',url:'https://alps-iad.iad.proxy.amazon.com/api/site/'+S+'/latest-completed-plan-by-tag?tagName=Live&siteType=FULFILLMENT_CENTER&polling=true',headers:{'Accept':'application/json'},timeout:30000,
+            onload:function(r){let id=null;try{id=JSON.parse(r.responseText).planId;}catch(e){}res(id||null);},onerror:function(){res(null);},ontimeout:function(){res(null);}});}catch(e){res(null);}
+    });
+    const d0=new Date(dateISO+'T12:00:00');
+    const sun=new Date(d0);sun.setDate(sun.getDate()-sun.getDay());
+    const sat=new Date(sun);sat.setDate(sat.getDate()+6);
+    return new Promise(resolve=>{
+        const attempt=(isRetry)=>{
+            const retryOrFail=(reason,planId)=>{
+                if(!isRetry){console.warn('[SB-EOS-S1] '+reason+' \u2014 refreshing ALPS session and retrying once');sbAlpsRefreshSession(S,()=>attempt(true));return;}
+                console.warn('[SB-EOS-S1] FINAL FAIL: '+reason);resolve(fresh(planId));
+            };
+            withTimeout(resolveAlpsS1PlanId(S),45000).then(s1=>s1?{planId:s1,via:'S1'}:liveFallback().then(id=>({planId:id,via:'Live'}))).then(res=>{
+                const planId=res&&res.planId;
+                if(!planId){retryOrFail('planId missing (S1 and Live fallback both empty; session likely expired)');return;}
+                const keys=Object.keys(SB_SHOWHRS_SEL);
+                Promise.all(keys.map(k=>new Promise(r2=>{
+                    const url='https://alps-iad.iad.proxy.amazon.com/api/report/FULFILLMENT_CENTER/'+S+'/getPlanSelectionData?view=dailyView&selection='+encodeURIComponent(SB_SHOWHRS_SEL[k])+'&planId='+encodeURIComponent(planId)+'&withUserOverrides=true&startDate='+isoDate(sun)+'&endDate='+isoDate(sat);
+                    GM_xmlhttpRequest({method:'GET',url:url,headers:{'Accept':'application/json'},timeout:30000,
+                        onload:function(resp){
+                            const status=(resp&&resp.status)||0,txt=String((resp&&resp.responseText)||'');
+                            if(status===401||status===403||/^\s*</.test(txt)){r2({k,auth:true,why:'HTTP '+status});return;}
+                            try{r2({k,data:JSON.parse(txt)});}catch(e){r2({k,err:'unparseable response (HTTP '+status+')'});}
+                        },
+                        onerror:function(){r2({k,err:'fetch error'});},ontimeout:function(){r2({k,err:'fetch timeout'});}});
+                }))).then(parts=>{
+                    if(parts.some(p=>p.auth)){retryOrFail('auth failure ('+parts.filter(p=>p.auth).map(p=>p.k+' '+p.why).join(', ')+')',planId);return;}
+                    const out=fresh(planId);
+                    parts.forEach(p=>{
+                        if(p.err){console.warn('[SB-EOS-S1] '+p.k+': '+p.err);return;}
+                        const r=sbShowHoursForecast(p.data,dayOrNight,dateISO);
+                        out[p.k]=r.val;
+                        if(r.val==null)console.warn('[SB-EOS-S1] '+p.k+' ('+SB_SHOWHRS_SEL[p.k]+') '+dayOrNight+' '+dateISO+': '+r.reason);
+                    });
+                    dbg('[SB-EOS-S1] planId='+planId+' (via='+res.via+') '+dayOrNight+' '+dateISO+' show hours forecast ib='+out.ib+' da='+out.da+' icqa='+out.icqa);
+                    resolve(out);
+                });
+            }).catch(e=>{console.warn('[SB-EOS-S1] unexpected error: '+(e&&e.message));resolve(fresh());});
+        };
+        attempt(false);
+    });
+}
+// Fills / refreshes the three S1 Hours rows in the Shift Accuracy table after the ALPS answer arrives (no full re-render).
+function sbEosFillShowHours(){
+    try{
+        const fn=window._sbEosS1Cells;if(typeof fn!=='function')return;
+        ['ib','da','icqa'].forEach(k=>{const tr=document.getElementById('eos-s1-'+k);if(tr)tr.innerHTML=fn(k);});
+        if(typeof sbEosPrecaptureSchedule==='function')sbEosPrecaptureSchedule();   // the table changed -> cached Email image is stale
+    }catch(e){console.warn('[SB-EOS-S1] fill failed: '+(e&&e.message));}
+}
 async function fetchIcqaRO(config,raw){
     try{
         let target=parseFloat(document.getElementById('icqa-ro-target')?.value)||0;
@@ -9676,7 +9762,7 @@ function buildHTML(){return `
 <button id="btn-fetch-faststart" class="btn btn-primary">\u25B6 Run Fast Start</button>
 <button id="btn-save-fs-sos" class="btn" style="font-size:11px;padding:6px 12px;" title="Snapshot the current Fast Start numbers at Start of Shift (saves locally + posts to Slack)">\uD83D\uDCBE Save SOS Fast Start</button>
 <button id="btn-save-fs-break" class="btn" style="font-size:11px;padding:6px 12px;" title="Snapshot the current Fast Start numbers after 1st Break (saves locally + posts to Slack)">\uD83D\uDCBE Save 1st Break Fast Start</button>
-<button id="btn-fs-latebreaks" class="btn" style="font-size:11px;padding:6px 12px;" title="Late Breaks: finds AAs on Pick and Stow whose break after the 2nd scheduled break ran over 35 min (idle bar starting 15 min before the break to 30 min after it). Separate from Fast Start; shows below.">\u23F1 Late Breaks</button>
+<button id="btn-fs-latebreaks" class="btn" style="font-size:11px;padding:6px 12px;background:#188038!important;color:#fff!important;border:1px solid #0d652d!important;font-weight:700;" title="Late Breaks: finds AAs on Pick and Stow whose break after the 2nd scheduled break ran over 35 min (idle bar starting 15 min before the break to 30 min after it). Separate from Fast Start; shows below.">\u23F1 Late Breaks</button>
 <span id="faststart-status" class="meta-text"></span>
 </div>
 <div id="fs-window-note" style="font-size:12px;color:#666;margin-bottom:10px;min-height:16px;"></div>
@@ -11933,6 +12019,9 @@ async function fetchEOSWashData(){
         const icqaWkSun=(()=>{const n=new Date(win.startDate);n.setHours(12,0,0,0);return sbIcqaWeekSunday(n);})();
         let icqaAlpsP=null;
         try{icqaAlpsP=Promise.race([fetchAlpsLoadedRate(config.site,false,icqaWkSun),new Promise(r=>setTimeout(()=>r(null),20000))]).catch(()=>null);}catch(e){icqaAlpsP=null;}
+        // (15.68.45) ALPS Show Hours (S1 plan) for the Shift Accuracy "S1 Hours" rows; async, fail-soft, fills the rows when it answers.
+        let showHrsP=null;
+        try{showHrsP=Promise.race([fetchAlpsShowHours(config.site,win.type==='Nights'?'Night':'Day',isoDate(win.startDate)),new Promise(r=>setTimeout(()=>r(null),60000))]).catch(()=>null);}catch(e){showHrsP=null;}
         const pprUrl=buildPPRUrl(config.site,sDate,sched.full.sh,sched.full.sm,eDate,sched.full.eh,sched.full.em);
         // Also fetch case-based volumes from the function rollups (same source the Sync tab uses),
         // since the PPR reports pick/transfer-out in EACHES, not cases.
@@ -12073,7 +12162,13 @@ async function fetchEOSWashData(){
         fillEosDock(config.site,win);   // (15.61.0) KIPS trailers + WWH (Dock & Huddles section)
         if(statusEl)statusEl.textContent='\u2713 Updated '+new Date().toLocaleTimeString()+' \u00b7 '+sbEosShiftLabel(win);
         sbEosUpdateShiftLabel();
-        if(icqaAlpsP)icqaAlpsP.then(v=>{
+        if(showHrsP)showHrsP.then(v=>{
+            try{
+                if(!v||currentEOSWash!==thisWash)return;
+                thisWash.showHrs={ib:v.ib,da:v.da,icqa:v.icqa};
+                sbEosFillShowHours();
+            }catch(e){console.warn('[SB-EOS-S1] update failed:',e&&e.message);}
+        });        if(icqaAlpsP)icqaAlpsP.then(v=>{
             try{
                 if(!(typeof v==='number'&&v>0)||currentEOSWash!==thisWash)return;
                 icqa.plan=v;icqa.pct=icqa.rate>0?icqa.rate/v*100:0;
@@ -14129,9 +14224,33 @@ function renderEOSWash(data){
         const bridgeCell=below?(cb?`<td><div class="eos-bridge-mirror" id="eos-bridge-mirror-${cb.key}" data-src="${cb.low}" title="${sbEosCplhTitle(label)}" style="min-height:38px;line-height:1.3;text-align:left;white-space:pre-wrap;word-wrap:break-word;background:#ffffcc;color:#000;border:1px solid #999;border-radius:3px;padding:2px 4px;box-sizing:border-box;width:100%;"></div>${sbEosCplhActionsHTML(cb,label)}</td>`:bridge('acc-'+slug(label))):'<td></td>';
         return `<tr><td>${label}</td><td>${plan?fv(plan,dec):'\u2014'}</td><td>${act?fv(act,dec):'\u2014'}</td><td>${deltaCell}</td><td style="${bg(varc)}">${varc>0?varc.toFixed(1)+'%':'\u2014'}</td>${bridgeCell}</tr>`;
     };
+    // (15.68.45) "S1 Hours" rows. Plan = ALPS Show Hours (Forecast) of the S1 plan for this shift's Day/Night + date.
+    // Actual = this tab's TOTAL hours (IB TOTAL / DA TOTAL / ICQA hours). Fewer hours than the show hours = green.
+    // The rows have ids so sbEosFillShowHours can fill them when the ALPS answer arrives later.
+    const eosS1Cells=(key)=>{
+        const sh=(data&&data.showHrs)||{};
+        const label={ib:'IB S1 Hours',da:'DA S1 Hours',icqa:'ICQA S1 Hours'}[key];
+        const plan=sh[key];
+        const act=key==='ib'?ibActHrs:(key==='da'?daActHrs:((data&&data.icqa&&data.icqa.hrs)||0));
+        const hasP=typeof plan==='number'&&plan>0,hasA=typeof act==='number'&&act>0;
+        let delta='\u2014',pct=0;
+        if(hasP&&hasA){
+            const dv=Math.round((act-plan)*10)/10;
+            const col=dv===0?'inherit':(dv<0?'#2e7d32':'#c62828');
+            delta='<span style="color:'+col+';font-weight:700;">'+(dv>0?'+':dv<0?'\u2212':'')+fv(Math.abs(dv),1)+'</span>';
+            pct=(plan/act)*100;
+        }
+        const tip='Plan = ALPS Show Hours (Forecast), S1 plan, this shift\u2019s date. Actual = '+(key==='icqa'?'ICQA total hours':(key==='ib'?'IB TOTAL':'DA TOTAL')+' hours')+' on this tab.';
+        return '<td title="'+tip+'">'+label+'</td><td>'+(hasP?fv(plan,1):'\u2014')+'</td><td>'+(hasA?fv(act,1):'\u2014')+'</td><td>'+delta+'</td><td style="'+(pct>0?bg(pct):'')+'">'+(pct>0?pct.toFixed(1)+'%':'\u2014')+'</td><td></td>';
+    };
+    window._sbEosS1Cells=eosS1Cells;
     const accuracyHTML=`<section class="eoswash-section">
         <h3>Shift Accuracy</h3>
         <table class="metrics-table eos-accuracy-table"><thead><tr><th>Metric</th><th>Plan</th><th>Actual</th><th>Delta</th><th>% to Plan</th><th style="min-width:220px;">Bridge</th></tr></thead><tbody>
+        <tr id="eos-s1-ib">${eosS1Cells('ib')}</tr>
+        <tr id="eos-s1-da">${eosS1Cells('da')}</tr>
+        <tr id="eos-s1-icqa">${eosS1Cells('icqa')}</tr>
+        <tr><td colspan="6" style="height:6px;background:#888;"></td></tr>
         ${accRow('IB Shift LP BB',eosLpTargetIB,ibActVol)}
         ${accRow('IB Shift Plan',ibPlan,ibActVol)}
         ${accRow('IB CPLH',ibCplh,ibActCplhSync,2)}
@@ -14142,7 +14261,7 @@ function renderEOSWash(data){
         <tr><td colspan="6" style="height:6px;background:#888;"></td></tr>
         ${accRow('Site CPLH',siteCplhPlan,siteActCplh,2)}
         </tbody></table>
-        <div style="font-size:10px;color:#888;margin-top:6px;">Plan values are read from the Sync tab targets.</div>
+        <div style="font-size:10px;color:#888;margin-top:6px;">Plan values are read from the Sync tab targets. S1 Hours plan = ALPS Show Hours (Forecast).</div>
     </section>`;
 
     // (15.50.0) Highlights: two manual free-text rows (Success Story, Safety). (15.55.0) Placed at
@@ -16659,7 +16778,17 @@ async function fetchLateBreaks(){
     const hm=(h,m)=>String(h).padStart(2,'0')+':'+String(m).padStart(2,'0');
     const wFrom=wins[0][0],wTo=wins[wins.length-1][1]%86400;
     const sec2hm=s=>hm(Math.floor(s/3600)%24,Math.floor(s%3600/60));
-    if(note)note.innerHTML='<b>'+lbEsc(site)+'</b> \u00b7 '+lbEsc(pick.type)+' \u00b7 2nd break <b>'+hm(brk.sh,brk.sm)+'\u2013'+hm(brk.eh,brk.em)+'</b> \u00b7 idle break over 35 min starting <b>'+sec2hm(wFrom)+'\u2013'+sec2hm(wTo)+'</b>';
+    // (15.68.44) The 2nd break has to be OVER (P3 begun) before late breaks exist. Before that, say so instead of
+    // reporting a false "no late breaks"; just after, warn that AAs still returning from break may be missed.
+    const bw=fsComputeWindow(sosDate,sched,'Break2',null);
+    const hmD=d=>hm(d.getHours(),d.getMinutes());
+    if(bw&&Date.now()<bw.breakEnd.getTime()){
+        if(note)note.innerHTML='<b>'+lbEsc(site)+'</b> \u00b7 '+lbEsc(pick.type)+' \u00b7 2nd break <b>'+hm(brk.sh,brk.sm)+'\u2013'+hm(brk.eh,brk.em)+'</b>';
+        content.innerHTML='<div style="padding:14px;background:#fff3e0;border-radius:6px;font-size:14px;"><b>Not available yet.</b> Late breaks can be checked once the 2nd break is over and P3 has started (after <b>'+hmD(bw.breakEnd)+'</b>). Click Late Breaks again then.</div>';
+        lbStatus('','info');return;
+    }
+    const stillOpen=bw&&Date.now()<bw.breakEnd.getTime()+LB_POST_MIN*60000;
+    if(note)note.innerHTML='<b>'+lbEsc(site)+'</b> \u00b7 '+lbEsc(pick.type)+' \u00b7 2nd break <b>'+hm(brk.sh,brk.sm)+'\u2013'+hm(brk.eh,brk.em)+'</b> \u00b7 idle break over 35 min starting <b>'+sec2hm(wFrom)+'\u2013'+sec2hm(wTo)+'</b>'+(stillOpen?' \u00b7 <b style="color:#e65100;">window still open until '+hmD(new Date(bw.breakEnd.getTime()+LB_POST_MIN*60000))+': AAs still returning from break may be missed, run again after that</b>':'');
     // Report window = the shift's full window on the shift's start day (like the Sync tab)
     const full=sched.full,fs=full.sh*60+full.sm,fe=full.eh*60+full.em,crosses=fe<fs;
     const sDate=new Date(sosDate);sDate.setHours(0,0,0,0);
