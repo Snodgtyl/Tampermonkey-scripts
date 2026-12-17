@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDC Sync Board
 // @namespace    https://fclm-portal.amazon.com
-// @version      15.68.45
+// @version      15.68.48
 // @description  Full shift sync board dashboard on FCLM - IB/OB/Sort metrics, CPLH, Support Teams
 // @author       snodgtyl
 // @updateURL    https://raw.githubusercontent.com/Snodgtyl/Tampermonkey-scripts/main/SDCSyncBoard.user.js
@@ -345,7 +345,7 @@ const FASTSTART_LOG_KEY='syncboard_fastStartLog_v1';
 // as the SOS / Fast Start posts (no Google, no third-party storage — Amazon-friendly). The URL is
 // baked in as the DEFAULT so tracking runs for every user with no Settings step; a Settings field
 // remains an optional per-browser override. Blank = tracking disabled. ---
-const SB_VERSION='15.68.45';   // keep in sync with the @version header; recorded on each usage ping
+const SB_VERSION='15.68.48';   // keep in sync with the @version header; recorded on each usage ping
 // (15.68.30) TO Fluid Load Rate (JPH) cap: a rate above this is a nonsense value (new KRB3 process) and shows as a dash; never used for planner math.
 const SB_FLOAD_RATE_MAX=1500;
 function sbFloadRateOk(v){return typeof v==='number'&&isFinite(v)&&v>0&&v<=SB_FLOAD_RATE_MAX;}
@@ -16696,7 +16696,15 @@ function lbWindows(b){
     const wa=toSec(bs-LB_PRE_MIN),wz=toSec(be+LB_POST_MIN);
     return wa<=wz?[[wa,wz]]:[[wa,86400],[0,wz]];
 }
-function lbIsLate(startSec,dur,wins){return !isNaN(startSec)&&!isNaN(dur)&&dur>LB_MIN_SEC&&wins.some(w=>startSec>=w[0]&&startSec<=w[1]);}
+// (15.68.48) A break counts when it is over 35 min AND (it STARTS inside the window OR at least half of it sits inside the window).
+// The second rule catches a break that began a minute or two before the window opens (e.g. 00:58:39-01:41:49 for a 01:00 window).
+function lbIsLate(startSec,dur,wins){
+    if(isNaN(startSec)||isNaN(dur)||dur<=LB_MIN_SEC)return false;
+    if(wins.some(w=>startSec>=w[0]&&startSec<=w[1]))return true;
+    const endSec=startSec+dur;let inside=0;
+    wins.forEach(w=>{[0,86400].forEach(off=>{inside+=Math.max(0,Math.min(endSec,w[1]+off)-Math.max(startSec,w[0]+off));});});
+    return inside>=dur*0.5;
+}
 // segs = one AA's idle bars in page order [{title,start,end,dur}] -> the single longest late break or null.
 function lbFind(segs,wins){
     const blocks=[];
@@ -16743,7 +16751,9 @@ function lbParseDetails(html,wins){
         if(isNaN(d))return;
         segs.push({title:(tds[0]?tds[0].textContent:'').replace(/\s+/g,' ').trim(),start,end,dur:d});
     });
-    return{hit:lbFind(segs,wins),segs:total};
+    const bt=(doc.body?doc.body.textContent:'').replace(/\s+/g,' ');
+    const lm=bt.match(/\(([A-Za-z0-9_.-]+)\)\s*\(\d+m\)/)||bt.match(/Login\s+([A-Za-z0-9_.-]+)/);
+    return{hit:lbFind(segs,wins),segs:total,login:lm?lm[1]:''};
 }
 async function lbPool(items,n,fn){let i=0;await Promise.all(Array.from({length:n},async()=>{while(i<items.length){const it=items[i++];await fn(it);}}));}
 function lbStatus(msg,type){
@@ -16754,8 +16764,8 @@ function lbSectionHtml(label,checked,rows,failed){
     let h='<section class="faststart-section"><h3>'+label+' ('+rows.length+' late break'+(rows.length===1?'':'s')+' of '+checked+' associates)</h3>';
     if(failed)h+='<div style="padding:4px 0;color:#c62828;">'+failed+' associate page(s) failed to load.</div>';
     if(!rows.length)h+='<div style="padding:8px;color:#2e7d32;font-weight:700;">\u2713 No late breaks found.</div>';
-    else h+='<table class="metrics-table fs-detail-table"><thead><tr><th>#</th><th>Name</th><th>Start</th><th>End</th><th>Duration</th></tr></thead><tbody>'+
-        rows.map((r,i)=>'<tr class="'+(r.dur>=3600?'fs-row-over':'fs-row-ok')+'"><td>'+(i+1)+'</td><td><a href="'+lbEsc(r.aa.href)+'" target="_blank" rel="noopener">'+lbEsc(r.aa.name)+'</a></td><td>'+lbEsc(r.start)+'</td><td>'+lbEsc(r.end)+'</td><td style="font-weight:700;">'+lbFmt(r.dur)+(r.bars>1?' <span style="font-size:10px;color:#888;">('+r.bars+' bars)</span>':'')+'</td></tr>').join('')+
+    else h+='<table class="metrics-table fs-detail-table"><thead><tr><th>#</th><th>Name</th><th>Login</th><th>Start</th><th>End</th><th>Duration</th></tr></thead><tbody>'+
+        rows.map((r,i)=>'<tr class="'+(r.dur>=3600?'fs-row-over':'fs-row-ok')+'"><td>'+(i+1)+'</td><td><a href="'+lbEsc(r.aa.href)+'" target="_blank" rel="noopener">'+lbEsc(r.aa.name)+'</a></td><td>'+lbEsc(r.aa.login||'')+'</td><td>'+lbEsc(r.start)+'</td><td>'+lbEsc(r.end)+'</td><td style="font-weight:700;">'+lbFmt(r.dur)+(r.bars>1?' <span style="font-size:10px;color:#888;">('+r.bars+' bars)</span>':'')+'</td></tr>').join('')+
         '</tbody></table>';
     return h+'</section>';
 }
@@ -16810,7 +16820,7 @@ async function fetchLateBreaks(){
         if(!all.length){content.innerHTML='<div style="padding:14px;background:#fff3e0;border-radius:6px;">No associates found on the Pick or Stow report for this shift.'+(errs.length?'<br>'+lbEsc(errs.join(' | ')):'')+'</div>';lbStatus('No associates found','error');return;}
         let done=0,noSegs=0;const failedBy={pick:0,stow:0};const found=[];
         await lbPool(all,4,async aa=>{
-            try{const r=lbParseDetails(await fetchHTML(aa.href),wins);if(!r.segs)noSegs++;if(r.hit)found.push(Object.assign({aa},r.hit));}
+            try{const r=lbParseDetails(await fetchHTML(aa.href),wins);if(!r.segs)noSegs++;if(r.hit){aa.login=r.login||'';found.push(Object.assign({aa},r.hit));}}
             catch(e){paths.forEach(p=>{if(aa.in[p.key])failedBy[p.key]++;});}
             done++;lbStatus('Checking time details '+done+' / '+all.length+' \u2026','info');
         });
