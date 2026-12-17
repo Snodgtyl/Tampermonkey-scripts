@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDC Sync Board
 // @namespace    https://fclm-portal.amazon.com
-// @version      15.68.42
+// @version      15.68.43
 // @description  Full shift sync board dashboard on FCLM - IB/OB/Sort metrics, CPLH, Support Teams
 // @author       snodgtyl
 // @updateURL    https://raw.githubusercontent.com/Snodgtyl/Tampermonkey-scripts/main/SDCSyncBoard.user.js
@@ -345,7 +345,7 @@ const FASTSTART_LOG_KEY='syncboard_fastStartLog_v1';
 // as the SOS / Fast Start posts (no Google, no third-party storage — Amazon-friendly). The URL is
 // baked in as the DEFAULT so tracking runs for every user with no Settings step; a Settings field
 // remains an optional per-browser override. Blank = tracking disabled. ---
-const SB_VERSION='15.68.42';   // keep in sync with the @version header; recorded on each usage ping
+const SB_VERSION='15.68.43';   // keep in sync with the @version header; recorded on each usage ping
 // (15.68.30) TO Fluid Load Rate (JPH) cap: a rate above this is a nonsense value (new KRB3 process) and shows as a dash; never used for planner math.
 const SB_FLOAD_RATE_MAX=1500;
 function sbFloadRateOk(v){return typeof v==='number'&&isFinite(v)&&v>0&&v<=SB_FLOAD_RATE_MAX;}
@@ -9665,7 +9665,7 @@ function buildHTML(){return `
 </div></main>
 
 <main id="tab-faststart" class="tab-content"><div class="faststart-container">
-<div class="section-header"><h2>Fast Start Tracker</h2><span class="meta-text" style="font-size:11px;">Time-to-first-activity from clock-in (SDC)</span></div>
+<div class="section-header"><h2>Fast Start / Late Break Tracker</h2><span class="meta-text" style="font-size:11px;">Time-to-first-activity from clock-in (SDC)</span></div>
 <div class="fs-controls" style="display:flex;gap:14px;align-items:flex-end;flex-wrap:wrap;background:#fff;border:2px solid #000;border-radius:4px;padding:10px 14px;margin-bottom:10px;">
 <div><label style="display:block;font-size:11px;font-weight:700;margin-bottom:4px;">SITE</label><select id="fs-site" class="select-input"></select></div>
 <div><label style="display:block;font-size:11px;font-weight:700;margin-bottom:4px;">SHIFT START (DATE / TIME)</label><input type="datetime-local" id="fs-start-datetime" class="select-input" style="width:210px;"></div>
@@ -9676,10 +9676,12 @@ function buildHTML(){return `
 <button id="btn-fetch-faststart" class="btn btn-primary">\u25B6 Run Fast Start</button>
 <button id="btn-save-fs-sos" class="btn" style="font-size:11px;padding:6px 12px;" title="Snapshot the current Fast Start numbers at Start of Shift (saves locally + posts to Slack)">\uD83D\uDCBE Save SOS Fast Start</button>
 <button id="btn-save-fs-break" class="btn" style="font-size:11px;padding:6px 12px;" title="Snapshot the current Fast Start numbers after 1st Break (saves locally + posts to Slack)">\uD83D\uDCBE Save 1st Break Fast Start</button>
+<button id="btn-fs-latebreaks" class="btn" style="font-size:11px;padding:6px 12px;" title="Late Breaks: finds AAs on Pick and Stow whose break after the 2nd scheduled break ran over 35 min (idle bar starting 15 min before the break to 30 min after it). Separate from Fast Start; shows below.">\u23F1 Late Breaks</button>
 <span id="faststart-status" class="meta-text"></span>
 </div>
 <div id="fs-window-note" style="font-size:12px;color:#666;margin-bottom:10px;min-height:16px;"></div>
 <div id="faststart-content"></div>
+<div id="fs-lb-section" style="display:none;margin-top:14px;"><div class="section-header"><h2>Late Breaks</h2><span id="fs-lb-note" class="meta-text" style="font-size:11px;"></span><span id="fs-lb-status" class="meta-text"></span></div><div id="fs-lb-content"></div></div>
 </div></main>
 
 <main id="tab-icqa" class="tab-content"><div class="sb-icqa-container">
@@ -15578,6 +15580,7 @@ function initBoard(){
         },60000);
     }
     document.getElementById('btn-fetch-faststart')?.addEventListener('click',()=>{trackUsage('faststart');fetchFastStartData();});
+document.getElementById('btn-fs-latebreaks')?.addEventListener('click',()=>{fetchLateBreaks();});   // (15.68.43) click only, no usage ping, never auto-runs
     document.getElementById('btn-save-fs-sos')?.addEventListener('click',()=>saveFastStartSnapshot('SOS'));
     document.getElementById('btn-save-fs-break')?.addEventListener('click',()=>saveFastStartSnapshot('1st Break'));
     document.getElementById('btn-email-eoswash')?.addEventListener('click',emailEOSWash);
@@ -16552,6 +16555,155 @@ async function fetchFastStartData(){
         if(content)content.innerHTML='<div style="padding:20px;font-size:14px;color:#c62828;">\u26A0 Fast Start failed: '+(err&&err.message?err.message:err)+'</div>';
         fsShowStatus('\u26A0 '+(err&&err.message?err.message:err),'error');
     }finally{if(btn){btn.disabled=false;btn.textContent='\u25B6 Run Fast Start';}}
+}
+// ============================ (15.68.43) FAST START / LATE BREAK ============================
+// A "late break" = an idle (blue / indirect) bar on the AA's FCLM time-details page that is OVER 35 min
+// and starts inside the late-break window of the site's SECOND scheduled break: from 15 min before that
+// break starts to 30 min after it ends (KRB3: break 13:15-13:45 -> window 13:00-14:15; nights 01:15-01:45 ->
+// 01:00-02:15). The break comes from the same schedule Fast Start uses (fsPickSchedule + fsScheduleBreaks),
+// so every site and any Settings override is covered. Pulls Pick (Transfer Out Pick) AND Stow (Case Transfer
+// In) like Fast Start pulls its processes. Click only (never auto-runs), own status/section, no usage ping.
+// One row per AA (the longest); idle bars that touch (one ends when the next starts) count as ONE break.
+// ==== LB PURE (tested) ====
+const LB_MIN_SEC=35*60,LB_PRE_MIN=15,LB_POST_MIN=30,LB_YEAR=12*31*86400;
+function lbTod(s){const m=String(s||'').match(/(\d{1,2}):(\d{2}):(\d{2})/);return m?(+m[1])*3600+(+m[2])*60+(+m[3]):NaN;}
+function lbDur(s){const m=String(s||'').trim().match(/^(?:(\d+):)?(\d+):(\d{2})$/);return m?(+(m[1]||0))*3600+(+m[2])*60+(+m[3]):NaN;}
+function lbFmt(sec){return Math.floor(sec/60)+':'+String(Math.round(sec%60)).padStart(2,'0');}
+function lbAbs(s){const m=String(s||'').match(/(\d{1,2})\/(\d{1,2})-(\d{1,2}):(\d{2}):(\d{2})/);return m?((+m[1])*31+(+m[2]))*86400+(+m[3])*3600+(+m[4])*60+(+m[5]):NaN;}
+// b = a break {sh,sm,eh,em}. Returns [[fromSec,toSec],...] (seconds of day; two ranges when it wraps midnight).
+function lbWindows(b){
+    const bs=b.sh*60+b.sm;let be=b.eh*60+b.em;if(be<=bs)be+=1440;
+    const toSec=m=>(((m%1440)+1440)%1440)*60;
+    const wa=toSec(bs-LB_PRE_MIN),wz=toSec(be+LB_POST_MIN);
+    return wa<=wz?[[wa,wz]]:[[wa,86400],[0,wz]];
+}
+function lbIsLate(startSec,dur,wins){return !isNaN(startSec)&&!isNaN(dur)&&dur>LB_MIN_SEC&&wins.some(w=>startSec>=w[0]&&startSec<=w[1]);}
+// segs = one AA's idle bars in page order [{title,start,end,dur}] -> the single longest late break or null.
+function lbFind(segs,wins){
+    const blocks=[];
+    segs.forEach(s=>{
+        const last=blocks[blocks.length-1];
+        const gap=last?(((lbAbs(s.start)-lbAbs(last.end))%LB_YEAR)+LB_YEAR)%LB_YEAR:NaN;
+        if(last&&gap<=1){last.end=s.end;last.dur+=s.dur;last.bars++;}
+        else blocks.push({title:s.title,start:s.start,end:s.end,dur:s.dur,bars:1});
+    });
+    const hits=blocks.filter(b=>lbIsLate(lbTod(b.start),b.dur,wins));
+    hits.sort((a,b)=>b.dur-a.dur);
+    return hits[0]||null;
+}
+// ==== END LB PURE ====
+const lbEsc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+// AAs on a function rollup report: [{eid,name,href}]
+function lbParseRollup(html){
+    const doc=new DOMParser().parseFromString(html,'text/html');
+    const by=new Map();
+    doc.querySelectorAll('a[href*="timeDetails"]').forEach(a=>{
+        if(a.closest('thead'))return;
+        const href=a.getAttribute('href')||'';const eid=(href.match(/employeeId=([^&]+)/)||[])[1];if(!eid)return;
+        const txt=a.textContent.trim();
+        let o=by.get(eid);if(!o){o={eid,name:'',href};by.set(eid,o);}
+        if(txt&&!/^\d+$/.test(txt))o.name=txt;
+    });
+    return Array.from(by.values());
+}
+const LB_TIME_RE=/\d{1,2}\/\d{1,2}-\d{1,2}:\d{2}:\d{2}/;
+function lbParseDetails(html,wins){
+    const doc=new DOMParser().parseFromString(html,'text/html');
+    let rows=Array.from(doc.querySelectorAll('table.ganttChart tr.function-seg.indirect'));
+    if(!rows.length)rows=Array.from(doc.querySelectorAll('tr.function-seg.indirect, tr.indirect'));
+    const total=doc.querySelectorAll('table.ganttChart tr.function-seg').length;
+    const segs=[];
+    rows.forEach(tr=>{
+        const tds=Array.from(tr.querySelectorAll(':scope > td'));
+        const times=tds.filter(td=>LB_TIME_RE.test(td.textContent));
+        if(times.length<2)return;
+        const start=times[0].textContent.trim(),end=times[1].textContent.trim();
+        const dTd=tds.find(td=>td.classList.contains('rightAlign'))||tds[tds.length-1];
+        let d=lbDur(dTd?dTd.textContent:'');
+        if(isNaN(d)){const e=lbTod(end),s=lbTod(start);if(!isNaN(e)&&!isNaN(s))d=(e-s+86400)%86400;}
+        if(isNaN(d))return;
+        segs.push({title:(tds[0]?tds[0].textContent:'').replace(/\s+/g,' ').trim(),start,end,dur:d});
+    });
+    return{hit:lbFind(segs,wins),segs:total};
+}
+async function lbPool(items,n,fn){let i=0;await Promise.all(Array.from({length:n},async()=>{while(i<items.length){const it=items[i++];await fn(it);}}));}
+function lbStatus(msg,type){
+    const el=document.getElementById('fs-lb-status');if(!el)return;
+    el.textContent=msg;el.style.color=type==='error'?'#c62828':type==='success'?'#2e7d32':'#666';
+}
+function lbSectionHtml(label,checked,rows,failed){
+    let h='<section class="faststart-section"><h3>'+label+' ('+rows.length+' late break'+(rows.length===1?'':'s')+' of '+checked+' associates)</h3>';
+    if(failed)h+='<div style="padding:4px 0;color:#c62828;">'+failed+' associate page(s) failed to load.</div>';
+    if(!rows.length)h+='<div style="padding:8px;color:#2e7d32;font-weight:700;">\u2713 No late breaks found.</div>';
+    else h+='<table class="metrics-table fs-detail-table"><thead><tr><th>#</th><th>Name</th><th>Start</th><th>End</th><th>Duration</th></tr></thead><tbody>'+
+        rows.map((r,i)=>'<tr class="'+(r.dur>=3600?'fs-row-over':'fs-row-ok')+'"><td>'+(i+1)+'</td><td><a href="'+lbEsc(r.aa.href)+'" target="_blank" rel="noopener">'+lbEsc(r.aa.name)+'</a></td><td>'+lbEsc(r.start)+'</td><td>'+lbEsc(r.end)+'</td><td style="font-weight:700;">'+lbFmt(r.dur)+(r.bars>1?' <span style="font-size:10px;color:#888;">('+r.bars+' bars)</span>':'')+'</td></tr>').join('')+
+        '</tbody></table>';
+    return h+'</section>';
+}
+let lbRunning=false;
+async function fetchLateBreaks(){
+    if(lbRunning)return;
+    const site=document.getElementById('fs-site')?.value;
+    const dt=document.getElementById('fs-start-datetime')?.value;
+    const btn=document.getElementById('btn-fs-latebreaks');
+    const sec=document.getElementById('fs-lb-section'),content=document.getElementById('fs-lb-content'),note=document.getElementById('fs-lb-note');
+    if(!sec||!content)return;
+    sec.style.display='';
+    if(!site||!dt){lbStatus('Select a site and enter the shift start date/time','error');return;}
+    const sosDate=new Date(dt);
+    if(isNaN(sosDate.getTime())){lbStatus('Enter a valid shift start date/time','error');return;}
+    const pick=fsPickSchedule(site,sosDate),sched=pick.sched;
+    const brk=fsScheduleBreaks(sched).find(b=>b.n===2);
+    if(!brk||!sched.full){content.innerHTML='<div style="padding:14px;background:#fff3e0;border-radius:6px;">'+lbEsc(site)+' '+lbEsc(pick.type)+' has no second break in its schedule, so late breaks can\u2019t be checked.</div>';if(note)note.textContent='';lbStatus('','info');return;}
+    const wins=lbWindows(brk);
+    const hm=(h,m)=>String(h).padStart(2,'0')+':'+String(m).padStart(2,'0');
+    const wFrom=wins[0][0],wTo=wins[wins.length-1][1]%86400;
+    const sec2hm=s=>hm(Math.floor(s/3600)%24,Math.floor(s%3600/60));
+    if(note)note.innerHTML='<b>'+lbEsc(site)+'</b> \u00b7 '+lbEsc(pick.type)+' \u00b7 2nd break <b>'+hm(brk.sh,brk.sm)+'\u2013'+hm(brk.eh,brk.em)+'</b> \u00b7 idle break over 35 min starting <b>'+sec2hm(wFrom)+'\u2013'+sec2hm(wTo)+'</b>';
+    // Report window = the shift's full window on the shift's start day (like the Sync tab)
+    const full=sched.full,fs=full.sh*60+full.sm,fe=full.eh*60+full.em,crosses=fe<fs;
+    const sDate=new Date(sosDate);sDate.setHours(0,0,0,0);
+    if(crosses&&(sosDate.getHours()*60+sosDate.getMinutes())<fe)sDate.setDate(sDate.getDate()-1);
+    const eDate=new Date(sDate);if(crosses)eDate.setDate(eDate.getDate()+1);
+    const paths=[{key:'pick',pid:PROCESS_IDS.pick,label:'PICK (Transfer Out Pick)'},{key:'stow',pid:PROCESS_IDS.stow,label:'STOW (Case Transfer In)'}];
+    lbRunning=true;if(btn){btn.disabled=true;btn.textContent='\u23F3 Late Breaks...';}
+    content.innerHTML='<div style="padding:14px;font-size:14px;">\u23F3 Checking Pick and Stow time details\u2026</div>';
+    lbStatus('Reading Pick and Stow reports\u2026','info');
+    try{
+        const lists={};const errs=[];
+        await Promise.all(paths.map(async p=>{
+            try{lists[p.key]=lbParseRollup(await fetchHTML(buildFnUrl(site,p.pid,sDate,full.sh,full.sm,eDate,full.eh,full.em)));}
+            catch(e){lists[p.key]=[];errs.push(p.label+': '+(e&&e.message?e.message:e));}
+        }));
+        const aas=new Map();
+        paths.forEach(p=>lists[p.key].forEach(a=>{const o=aas.get(a.eid)||{eid:a.eid,name:a.name,href:a.href,in:{}};if(!o.name)o.name=a.name;o.in[p.key]=true;aas.set(a.eid,o);}));
+        const all=Array.from(aas.values());
+        if(!all.length){content.innerHTML='<div style="padding:14px;background:#fff3e0;border-radius:6px;">No associates found on the Pick or Stow report for this shift.'+(errs.length?'<br>'+lbEsc(errs.join(' | ')):'')+'</div>';lbStatus('No associates found','error');return;}
+        let done=0,noSegs=0;const failedBy={pick:0,stow:0};const found=[];
+        await lbPool(all,4,async aa=>{
+            try{const r=lbParseDetails(await fetchHTML(aa.href),wins);if(!r.segs)noSegs++;if(r.hit)found.push(Object.assign({aa},r.hit));}
+            catch(e){paths.forEach(p=>{if(aa.in[p.key])failedBy[p.key]++;});}
+            done++;lbStatus('Checking time details '+done+' / '+all.length+' \u2026','info');
+        });
+        // An AA on both reports is listed once: under the path named by the break's bar title, else Pick.
+        const rowsBy={pick:[],stow:[]};
+        found.forEach(r=>{
+            const inP=r.aa.in.pick,inS=r.aa.in.stow;let k=inP?'pick':'stow';
+            if(inP&&inS)k=/stow|transfer in/i.test(r.title)&&!/pick|transfer out/i.test(r.title)?'stow':'pick';
+            rowsBy[k].push(r);
+        });
+        paths.forEach(p=>rowsBy[p.key].sort((a,b)=>b.dur-a.dur||a.aa.name.localeCompare(b.aa.name)));
+        let html='';
+        if(errs.length)html+='<div style="padding:6px 0;color:#c62828;">'+lbEsc(errs.join(' | '))+'</div>';
+        if(noSegs===all.length)html+='<div style="padding:6px 0;color:#c62828;font-weight:700;">Could not read any time bars from the time-details pages, so these results are not reliable.</div>';
+        paths.forEach(p=>{const checked=all.filter(a=>a.in[p.key]).length;html+=lbSectionHtml(p.label,checked,rowsBy[p.key],failedBy[p.key]);});
+        content.innerHTML=html;
+        lbStatus('\u2713 Complete \u2014 '+found.length+' late break'+(found.length===1?'':'s')+' \u00b7 '+new Date().toLocaleTimeString(),'success');
+    }catch(err){
+        console.error('[SB-LateBreaks] error:',err);
+        content.innerHTML='<div style="padding:14px;font-size:14px;color:#c62828;">\u26A0 Late Breaks failed: '+lbEsc(err&&err.message?err.message:err)+'</div>';
+        lbStatus('\u26A0 '+(err&&err.message?err.message:err),'error');
+    }finally{lbRunning=false;if(btn){btn.disabled=false;btn.textContent='\u23F1 Late Breaks';}}
 }
 function renderFastStart(results,goal){
     const content=document.getElementById('faststart-content');
