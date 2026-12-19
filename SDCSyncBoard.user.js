@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDC Sync Board
 // @namespace    https://fclm-portal.amazon.com
-// @version      15.68.49
+// @version      16.0.0
 // @description  Full shift sync board dashboard on FCLM - IB/OB/Sort metrics, CPLH, Support Teams
 // @author       snodgtyl
 // @updateURL    https://raw.githubusercontent.com/Snodgtyl/Tampermonkey-scripts/main/SDCSyncBoard.user.js
@@ -345,7 +345,7 @@ const FASTSTART_LOG_KEY='syncboard_fastStartLog_v1';
 // as the SOS / Fast Start posts (no Google, no third-party storage — Amazon-friendly). The URL is
 // baked in as the DEFAULT so tracking runs for every user with no Settings step; a Settings field
 // remains an optional per-browser override. Blank = tracking disabled. ---
-const SB_VERSION='15.68.49';   // keep in sync with the @version header; recorded on each usage ping
+const SB_VERSION='16.0.0';   // keep in sync with the @version header; recorded on each usage ping
 // (15.68.30) TO Fluid Load Rate (JPH) cap: a rate above this is a nonsense value (new KRB3 process) and shows as a dash; never used for planner math.
 const SB_FLOAD_RATE_MAX=1500;
 function sbFloadRateOk(v){return typeof v==='number'&&isFinite(v)&&v>0&&v<=SB_FLOAD_RATE_MAX;}
@@ -9762,7 +9762,7 @@ function buildHTML(){return `
 <button id="btn-fetch-faststart" class="btn btn-primary">\u25B6 Run Fast Start</button>
 <button id="btn-save-fs-sos" class="btn" style="font-size:11px;padding:6px 12px;" title="Snapshot the current Fast Start numbers at Start of Shift (saves locally + posts to Slack)">\uD83D\uDCBE Save SOS Fast Start</button>
 <button id="btn-save-fs-break" class="btn" style="font-size:11px;padding:6px 12px;" title="Snapshot the current Fast Start numbers after 1st Break (saves locally + posts to Slack)">\uD83D\uDCBE Save 1st Break Fast Start</button>
-<button id="btn-fs-latebreaks" class="btn" style="font-size:11px;padding:6px 12px;background:#188038!important;color:#fff!important;border:1px solid #0d652d!important;font-weight:700;" title="Late Breaks: finds AAs on Pick and Stow whose break after the 2nd scheduled break ran over 35 min (idle bar starting 15 min before the break to 30 min after it). Separate from Fast Start; shows below.">\u23F1 Late Breaks</button>
+<button id="btn-fs-latebreaks" class="btn" style="font-size:11px;padding:6px 12px;background:#188038!important;color:#fff!important;border:1px solid #0d652d!important;font-weight:700;" title="Late Breaks: finds AAs on Pick, Stow, ICQA, IB Dock and OB Dock whose break after the 2nd scheduled break ran over 35 min (idle bar starting 15 min before the break to 30 min after it). Separate from Fast Start; shows below.">\u23F1 Late Breaks</button>
 <span id="faststart-status" class="meta-text"></span>
 </div>
 <div id="fs-window-note" style="font-size:12px;color:#666;margin-bottom:10px;min-height:16px;"></div>
@@ -13586,13 +13586,9 @@ function sbEosCplhActionsHTML(cb,label){
 // Runs at every render. First time in this browser profile: merge old top text into the lower box (once) and
 // set the flag. Every later time: only delete old top keys (never read), so a cleared lower box stays cleared.
 function sbEosCplhMigrate(s){
-    let first=false;
-    try{first=localStorage.getItem(SB_EOS_CPLH_RETIRED_KEY)!=='1';}catch(e){}
-    if(first){
-        const ch=sbEosMergeCplhBridges(s);
-        try{localStorage.setItem(SB_EOS_CPLH_RETIRED_KEY,'1');}catch(e){}
-        return ch;
-    }
+    // (16.0.0) The IB / DA / Site CPLH bridge boxes in Shift Accuracy are removed (bridge in the IB TOTAL / DA TOTAL / THROUGHPUT
+    // rows below). Anything still saved under their old keys is DELETED here, every render, never merged or restored.
+    try{localStorage.setItem(SB_EOS_CPLH_RETIRED_KEY,'1');}catch(e){}
     let ch=false;
     Object.keys(SB_EOS_CPLH_BRIDGES).forEach(k=>{
         const t=SB_EOS_CPLH_BRIDGES[k].top;
@@ -14221,7 +14217,7 @@ function renderEOSWash(data){
         // (15.68.33) CPLH rows: the bridge is edited once, in the IB TOTAL / DA TOTAL / THROUGHPUT row below;
         // this cell is a read-only copy of that text.
         const cb=SB_EOS_CPLH_BRIDGES[label];
-        const bridgeCell=below?(cb?`<td><div class="eos-bridge-mirror" id="eos-bridge-mirror-${cb.key}" data-src="${cb.low}" title="${sbEosCplhTitle(label)}" style="min-height:38px;line-height:1.3;text-align:left;white-space:pre-wrap;word-wrap:break-word;background:#ffffcc;color:#000;border:1px solid #999;border-radius:3px;padding:2px 4px;box-sizing:border-box;width:100%;"></div>${sbEosCplhActionsHTML(cb,label)}</td>`:bridge('acc-'+slug(label))):'<td></td>';
+        const bridgeCell=below?(cb?'<td></td>':bridge('acc-'+slug(label))):'<td></td>';
         return `<tr><td>${label}</td><td>${plan?fv(plan,dec):'\u2014'}</td><td>${act?fv(act,dec):'\u2014'}</td><td>${deltaCell}</td><td style="${bg(varc)}">${varc>0?varc.toFixed(1)+'%':'\u2014'}</td>${bridgeCell}</tr>`;
     };
     // (15.68.45) "S1 Hours" rows. Plan = ALPS Show Hours (Forecast) of the S1 plan for this shift's Day/Night + date.
@@ -16803,10 +16799,17 @@ async function fetchLateBreaks(){
     const sDate=new Date(sosDate);sDate.setHours(0,0,0,0);
     if(crosses&&(sosDate.getHours()*60+sosDate.getMinutes())<fe)sDate.setDate(sDate.getDate()-1);
     const eDate=new Date(sDate);if(crosses)eDate.setDate(eDate.getDate()+1);
-    const paths=[{key:'pick',pid:PROCESS_IDS.pick,label:'PICK (Transfer Out Pick)'},{key:'stow',pid:PROCESS_IDS.stow,label:'STOW (Case Transfer In)'}];
+    // (16.0.0) Five reports: Pick, Stow, ICQA (1003030), IB Dock = RSR Support (1003012), OB Dock = Transfer Out Support (1785144518570).
+    // re = words in a break's bar title that point to that path (used only when an AA is on more than one report).
+    const paths=[
+        {key:'pick',pid:PROCESS_IDS.pick,label:'PICK (Transfer Out Pick)',re:/pick/i},
+        {key:'stow',pid:PROCESS_IDS.stow,label:'STOW (Case Transfer In)',re:/transfer in|stow/i},
+        {key:'icqa',pid:'1003030',label:'ICQA',re:/icqa|ic\/qa/i},
+        {key:'rsr',pid:'1003012',label:'IB DOCK (RSR Support)',re:/rsr/i},
+        {key:'tos',pid:'1785144518570',label:'OB DOCK (Transfer Out Support)',re:/transfer out support|support/i}];
     lbRunning=true;if(btn){btn.disabled=true;btn.textContent='\u23F3 Late Breaks...';}
-    content.innerHTML='<div style="padding:14px;font-size:14px;">\u23F3 Checking Pick and Stow time details\u2026</div>';
-    lbStatus('Reading Pick and Stow reports\u2026','info');
+    content.innerHTML='<div style="padding:14px;font-size:14px;">\u23F3 Checking time details\u2026</div>';
+    lbStatus('Reading the reports\u2026','info');
     try{
         const lists={};const errs=[];
         await Promise.all(paths.map(async p=>{
@@ -16816,19 +16819,19 @@ async function fetchLateBreaks(){
         const aas=new Map();
         paths.forEach(p=>lists[p.key].forEach(a=>{const o=aas.get(a.eid)||{eid:a.eid,name:a.name,href:a.href,in:{}};if(!o.name)o.name=a.name;o.in[p.key]=true;aas.set(a.eid,o);}));
         const all=Array.from(aas.values());
-        if(!all.length){content.innerHTML='<div style="padding:14px;background:#fff3e0;border-radius:6px;">No associates found on the Pick or Stow report for this shift.'+(errs.length?'<br>'+lbEsc(errs.join(' | ')):'')+'</div>';lbStatus('No associates found','error');return;}
-        let done=0,noSegs=0;const failedBy={pick:0,stow:0};const found=[];
+        if(!all.length){content.innerHTML='<div style="padding:14px;background:#fff3e0;border-radius:6px;">No associates found on the reports for this shift.'+(errs.length?'<br>'+lbEsc(errs.join(' | ')):'')+'</div>';lbStatus('No associates found','error');return;}
+        let done=0,noSegs=0;const failedBy={};paths.forEach(p=>{failedBy[p.key]=0;});const found=[];
         await lbPool(all,4,async aa=>{
             try{const r=lbParseDetails(await fetchHTML(aa.href),wins);if(!r.segs)noSegs++;if(r.hit){aa.login=r.login||'';found.push(Object.assign({aa},r.hit));}}
             catch(e){paths.forEach(p=>{if(aa.in[p.key])failedBy[p.key]++;});}
             done++;lbStatus('Checking time details '+done+' / '+all.length+' \u2026','info');
         });
-        // An AA on both reports is listed once: under the path named by the break's bar title, else Pick.
-        const rowsBy={pick:[],stow:[]};
+        // An AA on more than one report is listed once: under the path named by the break's bar title, else the first of their reports.
+        const rowsBy={};paths.forEach(p=>{rowsBy[p.key]=[];});
         found.forEach(r=>{
-            const inP=r.aa.in.pick,inS=r.aa.in.stow;let k=inP?'pick':'stow';
-            if(inP&&inS)k=/stow|transfer in/i.test(r.title)&&!/pick|transfer out/i.test(r.title)?'stow':'pick';
-            rowsBy[k].push(r);
+            const mine=paths.filter(p=>r.aa.in[p.key]);
+            const hit=mine.length>1?(mine.find(p=>p.re.test(r.title))||mine[0]):mine[0];
+            rowsBy[hit.key].push(r);
         });
         paths.forEach(p=>rowsBy[p.key].sort((a,b)=>b.dur-a.dur||a.aa.name.localeCompare(b.aa.name)));
         let html='';
