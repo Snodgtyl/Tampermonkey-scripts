@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDC Sync Board
 // @namespace    https://fclm-portal.amazon.com
-// @version      16.0.0
+// @version      16.0.1
 // @description  Full shift sync board dashboard on FCLM - IB/OB/Sort metrics, CPLH, Support Teams
 // @author       snodgtyl
 // @updateURL    https://raw.githubusercontent.com/Snodgtyl/Tampermonkey-scripts/main/SDCSyncBoard.user.js
@@ -345,7 +345,7 @@ const FASTSTART_LOG_KEY='syncboard_fastStartLog_v1';
 // as the SOS / Fast Start posts (no Google, no third-party storage — Amazon-friendly). The URL is
 // baked in as the DEFAULT so tracking runs for every user with no Settings step; a Settings field
 // remains an optional per-browser override. Blank = tracking disabled. ---
-const SB_VERSION='16.0.0';   // keep in sync with the @version header; recorded on each usage ping
+const SB_VERSION='16.0.1';   // keep in sync with the @version header; recorded on each usage ping
 // (15.68.30) TO Fluid Load Rate (JPH) cap: a rate above this is a nonsense value (new KRB3 process) and shows as a dash; never used for planner math.
 const SB_FLOAD_RATE_MAX=1500;
 function sbFloadRateOk(v){return typeof v==='number'&&isFinite(v)&&v>0&&v<=SB_FLOAD_RATE_MAX;}
@@ -14229,15 +14229,16 @@ function renderEOSWash(data){
         const plan=sh[key];
         const act=key==='ib'?ibActHrs:(key==='da'?daActHrs:((data&&data.icqa&&data.icqa.hrs)||0));
         const hasP=typeof plan==='number'&&plan>0,hasA=typeof act==='number'&&act>0;
-        let delta='\u2014',pct=0;
+        let delta='\u2014',pct=0,pcol=0;
         if(hasP&&hasA){
             const dv=Math.round((act-plan)*10)/10;
             const col=dv===0?'inherit':(dv<0?'#2e7d32':'#c62828');
             delta='<span style="color:'+col+';font-weight:700;">'+(dv>0?'+':dv<0?'\u2212':'')+fv(Math.abs(dv),1)+'</span>';
-            pct=(plan/act)*100;
+            pct=(act/plan)*100;    // (16.0.1) % to Plan = Actual / Plan (230.6 of 266.7 = 86.5%)
+            pcol=(plan/act)*100;   // colour only: fewer hours than the show hours stays green
         }
         const tip='Plan = ALPS Show Hours (Forecast), S1 plan, this shift\u2019s date. Actual = '+(key==='icqa'?'ICQA total hours':(key==='ib'?'IB TOTAL':'DA TOTAL')+' hours')+' on this tab.';
-        return '<td title="'+tip+'">'+label+'</td><td>'+(hasP?fv(plan,1):'\u2014')+'</td><td>'+(hasA?fv(act,1):'\u2014')+'</td><td>'+delta+'</td><td style="'+(pct>0?bg(pct):'')+'">'+(pct>0?pct.toFixed(1)+'%':'\u2014')+'</td><td></td>';
+        return '<td title="'+tip+'">'+label+'</td><td>'+(hasP?fv(plan,1):'\u2014')+'</td><td>'+(hasA?fv(act,1):'\u2014')+'</td><td>'+delta+'</td><td style="'+(pct>0?bg(pcol):'')+'">'+(pct>0?pct.toFixed(1)+'%':'\u2014')+'</td><td></td>';
     };
     window._sbEosS1Cells=eosS1Cells;
     const accuracyHTML=`<section class="eoswash-section">
