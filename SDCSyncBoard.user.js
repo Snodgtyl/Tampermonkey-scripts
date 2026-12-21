@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDC Sync Board
 // @namespace    https://fclm-portal.amazon.com
-// @version      16.2.0
+// @version      16.2.1
 // @description  Full shift sync board dashboard on FCLM - IB/OB/Sort metrics, CPLH, Support Teams
 // @author       snodgtyl
 // @updateURL    https://raw.githubusercontent.com/Snodgtyl/Tampermonkey-scripts/main/SDCSyncBoard.user.js
@@ -355,7 +355,7 @@ const FASTSTART_LOG_KEY='syncboard_fastStartLog_v1';
 // as the SOS / Fast Start posts (no Google, no third-party storage — Amazon-friendly). The URL is
 // baked in as the DEFAULT so tracking runs for every user with no Settings step; a Settings field
 // remains an optional per-browser override. Blank = tracking disabled. ---
-const SB_VERSION='16.2.0';   // keep in sync with the @version header; recorded on each usage ping
+const SB_VERSION='16.2.1';   // keep in sync with the @version header; recorded on each usage ping
 // (15.68.30) TO Fluid Load Rate (JPH) cap: a rate above this is a nonsense value (new KRB3 process) and shows as a dash; never used for planner math.
 const SB_FLOAD_RATE_MAX=1500;
 function sbFloadRateOk(v){return typeof v==='number'&&isFinite(v)&&v>0&&v<=SB_FLOAD_RATE_MAX;}
@@ -16852,7 +16852,62 @@ function sbRunStuHelper(){
             let n=lab;for(let k=0;k<5&&n;k++){n=n.parentElement;const i=n&&n.querySelector('input');if(i)return i;}
             return null;
         };
-        const fillDT=(label,kind)=>{
+        // (16.2.1) Engage's date / time boxes ignore typed values: drive the calendar and the hour/minute spinner instead.
+        const clickEl=el=>{['pointerdown','mousedown','pointerup','mouseup','click'].forEach(t=>{try{el.dispatchEvent(new MouseEvent(t,{bubbles:true,cancelable:true,view:window}));}catch(e){}});};
+        // Click the field's icon button and return the popup that appears (the biggest element added to the page).
+        const openPopup=async(input)=>{
+            let box=input.parentElement;for(let k=0;k<4&&box&&!box.querySelector('button');k++)box=box.parentElement;
+            const btns=box?Array.from(box.querySelectorAll('button')).filter(b=>vis(b)&&!/clear/i.test(b.getAttribute('aria-label')||'')):[];
+            const added=[];const mo=new MutationObserver(ms=>ms.forEach(m=>m.addedNodes.forEach(n=>{if(n.nodeType===1)added.push(n);})));
+            mo.observe(document.body,{childList:true,subtree:true});
+            clickEl(btns[0]||input);
+            await sleep(700);mo.disconnect();
+            const cands=added.filter(vis).sort((a,b)=>b.querySelectorAll('*').length-a.querySelectorAll('*').length);
+            return cands[0]||null;
+        };
+        const closePopup=()=>{try{document.activeElement&&document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));}catch(e){}try{document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));}catch(e){}};
+        const leaves=(root,re)=>Array.from(root.querySelectorAll('*')).filter(e=>vis(e)&&!e.children.length&&re.test((e.textContent||'').trim()));
+        const MONTHS=['january','february','march','april','may','june','july','august','september','october','november','december'];
+        const pickDate=async()=>{
+            const input=fieldFor('Incident date');const m=String(p.date||'').match(/(\d+)\/(\d+)\/(\d+)/);
+            if(!input||!m)return false;
+            const tm=+m[1]-1,td=+m[2],ty=+m[3];
+            if(String(input.value||'').trim()===p.date)return true;   // already the right day
+            const pop=await openPopup(input);if(!pop)return false;
+            for(let k=0;k<24;k++){
+                const h=leaves(pop,/^[A-Za-z]+\s+\d{4}$/)[0];if(!h)break;
+                const hm=(h.textContent||'').trim().split(/\s+/),cm=MONTHS.indexOf(hm[0].toLowerCase()),cy=+hm[1];
+                const diff=(ty-cy)*12+(tm-cm);if(diff===0)break;
+                const bs=Array.from(pop.querySelectorAll('button')).filter(vis);
+                const prev=bs.find(b=>/prev/i.test(b.getAttribute('aria-label')||''))||bs.filter(b=>!(b.textContent||'').trim()).slice(-2)[0];
+                const next=bs.find(b=>/next/i.test(b.getAttribute('aria-label')||''))||bs.filter(b=>!(b.textContent||'').trim()).slice(-1)[0];
+                const go=diff<0?prev:next;if(!go)break;clickEl(go);await sleep(250);
+            }
+            const nums=leaves(pop,/^\d{1,2}$/);const first=nums.findIndex(e=>(e.textContent||'').trim()==='1');
+            const day=nums.slice(Math.max(0,first)).find(e=>+(e.textContent||'').trim()===td);
+            if(!day){closePopup();return false;}
+            clickEl(day.closest('button,[role="gridcell"],td')||day);await sleep(400);
+            closePopup();return true;
+        };
+        const pickTime=async()=>{
+            const input=fieldFor('Incident time');const m=String(p.time||'').match(/(\d{1,2}):(\d{2})/);
+            if(!input||!m)return false;
+            const want=[+m[1],+m[2]];
+            const pop=await openPopup(input);if(!pop)return false;
+            const cols=leaves(pop,/^\d{1,2}$/).slice(0,2);if(cols.length<2){closePopup();return false;}
+            for(let c=0;c<2;c++){
+                const mod=c===0?24:60;
+                let col=cols[c].parentElement;for(let k=0;k<3&&col&&col.querySelectorAll('button').length<2;k++)col=col.parentElement;
+                const bs=col?Array.from(col.querySelectorAll('button')).filter(vis):[];if(bs.length<2)continue;
+                const up=bs[0],down=bs[bs.length-1];
+                for(let i=0;i<70;i++){
+                    const cur=+((cols[c].textContent||'').trim());if(isNaN(cur)||cur===want[c])break;
+                    clickEl(((want[c]-cur+mod)%mod)<=mod/2?up:down);await sleep(70);
+                }
+            }
+            await sleep(300);closePopup();
+            return String(input.value||'').trim().replace(/^(\d):/,'0$1:')===p.time;
+        };        const fillDT=(label,kind)=>{
             const el=fieldFor(label);if(!el){say(label+': field not found, use Copy',false);return;}
             let v=kind==='date'?p.date:p.time;
             if(el.type==='date'&&kind==='date'){const m=String(p.date).match(/(\d+)\/(\d+)\/(\d+)/);if(m)v=m[3]+'-'+m[1].padStart(2,'0')+'-'+m[2].padStart(2,'0');}
@@ -16870,8 +16925,9 @@ function sbRunStuHelper(){
             const ta=await waitFor(()=>{const t=document.querySelector('textarea[placeholder*="STU conversation" i]')||Array.from(document.querySelectorAll('textarea')).find(vis);return t&&vis(t)?t:null;},15000);
             if(!ta){say('STU form not found, use Copy',false);return;}
             await sleep(600);
-            fillDT('Incident date','date');
-            fillDT('Incident time','time');
+            try{if(await pickDate())say('Incident date = '+p.date,true);else fillDT('Incident date','date');}catch(e){fillDT('Incident date','date');}
+            await sleep(400);
+            try{if(await pickTime())say('Incident time = '+p.time,true);else say('Incident time: set it to '+p.time+' with the clock (use Copy)',false);}catch(e){say('Incident time: set it to '+p.time+' with the clock',false);}
             try{setVal(ta,p.details||'');say('Incident details filled',true);}catch(e){say('Incident details: could not fill, use Copy',false);}
         })();
     }
