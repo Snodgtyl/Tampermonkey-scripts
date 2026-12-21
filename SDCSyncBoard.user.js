@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDC Sync Board
 // @namespace    https://fclm-portal.amazon.com
-// @version      16.0.1
+// @version      16.2.0
 // @description  Full shift sync board dashboard on FCLM - IB/OB/Sort metrics, CPLH, Support Teams
 // @author       snodgtyl
 // @updateURL    https://raw.githubusercontent.com/Snodgtyl/Tampermonkey-scripts/main/SDCSyncBoard.user.js
@@ -13,6 +13,7 @@
 // @match        https://outlook.office.com/*
 // @match        https://outlook.office365.com/*
 // @match        https://outlook.cloud.microsoft/*
+// @match        https://atoz.amazon.work/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_setValue
 // @grant        GM_getValue
@@ -92,6 +93,15 @@ try{
         return; // Outlook path never builds the FCLM board.
     }
 }catch(e){ /* if location is unreadable, fall through to FCLM behavior */ }
+
+// (16.2.0) A to Z Engage: the Late Breaks STU button opens the AA's Engage page; this fills the Seek-To-Understand form
+// (only when a fresh STU request from the board exists for that employee). RETURN before any FCLM bootstrapping. Never call dbg() here.
+try{
+    if(window.location.hostname==='atoz.amazon.work'){
+        try{ if(window.top===window)sbRunStuHelper(); }catch(e){ try{console.warn('[SB-STU] fatal (ignored):',e&&e.message);}catch(_){ } }
+        return; // Engage path never builds the FCLM board.
+    }
+}catch(e){ /* fall through */ }
 
 // === CONFIG ===
 const STORAGE_KEY = 'syncboard_config';
@@ -345,7 +355,7 @@ const FASTSTART_LOG_KEY='syncboard_fastStartLog_v1';
 // as the SOS / Fast Start posts (no Google, no third-party storage — Amazon-friendly). The URL is
 // baked in as the DEFAULT so tracking runs for every user with no Settings step; a Settings field
 // remains an optional per-browser override. Blank = tracking disabled. ---
-const SB_VERSION='16.0.1';   // keep in sync with the @version header; recorded on each usage ping
+const SB_VERSION='16.2.0';   // keep in sync with the @version header; recorded on each usage ping
 // (15.68.30) TO Fluid Load Rate (JPH) cap: a rate above this is a nonsense value (new KRB3 process) and shows as a dash; never used for planner math.
 const SB_FLOAD_RATE_MAX=1500;
 function sbFloadRateOk(v){return typeof v==='number'&&isFinite(v)&&v>0&&v<=SB_FLOAD_RATE_MAX;}
@@ -6382,7 +6392,19 @@ function fetchAlpsShowHours(site,dayOrNight,dateISO){
 function sbEosFillShowHours(){
     try{
         const fn=window._sbEosS1Cells;if(typeof fn!=='function')return;
-        ['ib','da','icqa'].forEach(k=>{const tr=document.getElementById('eos-s1-'+k);if(tr)tr.innerHTML=fn(k);});
+        ['ib','da','icqa'].forEach(k=>{
+            const tr=document.getElementById('eos-s1-'+k);if(!tr)return;
+            const old=tr.querySelector('textarea');const typed=old?old.value:null;   // keep anything typed before the refill
+            tr.innerHTML=fn(k);
+            // (16.2.0) S1 bridge box: restore its saved text and save on change (the render-time wiring does not cover refilled rows)
+            const ta=tr.querySelector('textarea.eos-manual');
+            if(ta){
+                let sup={};try{sup=loadSupport()||{};}catch(e){}
+                ta.value=(typed!=null&&typed!=='')?typed:(sup[ta.id]!=null?sup[ta.id]:'');
+                ta.addEventListener('change',()=>{try{const s=loadSupport();s[ta.id]=ta.value;saveSupport(s);}catch(e){}});
+                try{sbAutoGrowTa(ta);}catch(e){}
+            }
+        });
         if(typeof sbEosPrecaptureSchedule==='function')sbEosPrecaptureSchedule();   // the table changed -> cached Email image is stale
     }catch(e){console.warn('[SB-EOS-S1] fill failed: '+(e&&e.message));}
 }
@@ -14232,13 +14254,13 @@ function renderEOSWash(data){
         let delta='\u2014',pct=0,pcol=0;
         if(hasP&&hasA){
             const dv=Math.round((act-plan)*10)/10;
-            const col=dv===0?'inherit':(dv<0?'#2e7d32':'#c62828');
-            delta='<span style="color:'+col+';font-weight:700;">'+(dv>0?'+':dv<0?'\u2212':'')+fv(Math.abs(dv),1)+'</span>';
             pct=(act/plan)*100;    // (16.0.1) % to Plan = Actual / Plan (230.6 of 266.7 = 86.5%)
-            pcol=(plan/act)*100;   // colour only: fewer hours than the show hours stays green
+            pcol=(pct>=98&&pct<=102)?1:-1;   // (16.2.0) on plan = within 98-102% -> green; outside (needs a bridge) -> red
+            const col=pcol>0?'#2e7d32':'#c62828';
+            delta='<span style="color:'+col+';font-weight:700;">'+(dv>0?'+':dv<0?'\u2212':'')+fv(Math.abs(dv),1)+'</span>';
         }
         const tip='Plan = ALPS Show Hours (Forecast), S1 plan, this shift\u2019s date. Actual = '+(key==='icqa'?'ICQA total hours':(key==='ib'?'IB TOTAL':'DA TOTAL')+' hours')+' on this tab.';
-        return '<td title="'+tip+'">'+label+'</td><td>'+(hasP?fv(plan,1):'\u2014')+'</td><td>'+(hasA?fv(act,1):'\u2014')+'</td><td>'+delta+'</td><td style="'+(pct>0?bg(pcol):'')+'">'+(pct>0?pct.toFixed(1)+'%':'\u2014')+'</td><td></td>';
+        return '<td title="'+tip+'">'+label+'</td><td>'+(hasP?fv(plan,1):'\u2014')+'</td><td>'+(hasA?fv(act,1):'\u2014')+'</td><td>'+delta+'</td><td style="'+(pct>0?(pcol>0?'background:'+dc.goodBg+';color:'+dc.goodTxt+';':'background:'+dc.badBg+';color:'+dc.badTxt+';'):'')+'">'+(pct>0?pct.toFixed(1)+'%':'\u2014')+'</td>'+((pct>0&&(pct<98||pct>102))?bridge('acc-s1-'+key):'<td></td>');   // (16.2.0) bridge box when % to Plan is outside 98-102%
     };
     window._sbEosS1Cells=eosS1Cells;
     const accuracyHTML=`<section class="eoswash-section">
@@ -16761,10 +16783,98 @@ function lbSectionHtml(label,checked,rows,failed){
     let h='<section class="faststart-section"><h3>'+label+' ('+rows.length+' late break'+(rows.length===1?'':'s')+' of '+checked+' associates)</h3>';
     if(failed)h+='<div style="padding:4px 0;color:#c62828;">'+failed+' associate page(s) failed to load.</div>';
     if(!rows.length)h+='<div style="padding:8px;color:#2e7d32;font-weight:700;">\u2713 No late breaks found.</div>';
-    else h+='<table class="metrics-table fs-detail-table"><thead><tr><th>#</th><th>Name</th><th>Login</th><th>Start</th><th>End</th><th>Duration</th></tr></thead><tbody>'+
-        rows.map((r,i)=>'<tr style="background:#fde0dc;color:#7a1f1f;"><td>'+(i+1)+'</td><td><a href="'+lbEsc(r.aa.href)+'" target="_blank" rel="noopener">'+lbEsc(r.aa.name)+'</a></td><td>'+lbEsc(r.aa.login||'')+'</td><td>'+lbEsc(r.start)+'</td><td>'+lbEsc(r.end)+'</td><td style="font-weight:700;">'+lbFmt(r.dur)+(r.bars>1?' <span style="font-size:10px;color:#888;">('+r.bars+' bars)</span>':'')+'</td></tr>').join('')+
+    else h+='<table class="metrics-table fs-detail-table"><thead><tr><th>#</th><th>Name</th><th>Login</th><th>Start</th><th>End</th><th>Duration</th><th>STU</th></tr></thead><tbody>'+
+        rows.map((r,i)=>'<tr style="background:#fde0dc;color:#7a1f1f;"><td>'+(i+1)+'</td><td><a href="'+lbEsc(r.aa.href)+'" target="_blank" rel="noopener">'+lbEsc(r.aa.name)+'</a></td><td>'+lbEsc(r.aa.login||'')+'</td><td>'+lbEsc(r.start)+'</td><td>'+lbEsc(r.end)+'</td><td style="font-weight:700;">'+lbFmt(r.dur)+(r.bars>1?' <span style="font-size:10px;color:#888;">('+r.bars+' bars)</span>':'')+'</td><td><button type="button" class="lb-stu" data-eid="'+lbEsc(r.aa.eid)+'" title="Open this AA in A to Z Engage and start a Seek-To-Understand (STU) with the break filled in" style="font-size:11px;padding:2px 10px;background:#ff9900;color:#000;border:1px solid #c45500;border-radius:4px;font-weight:700;cursor:pointer;">STU</button></td></tr>').join('')+
         '</tbody></table>';
     return h+'</section>';
+}
+// (16.2.0) STU button: hands the late break to the Engage page (same script, GM storage) and opens the AA's Conversation Hub page.
+// FCLM employeeId = Engage employee ID (e.g. .../conversation-hub/employee/202025772/overview).
+let lbStuRows=[];
+function lbStuClick(e){
+    const b=e&&e.target&&e.target.closest?e.target.closest('button.lb-stu'):null;if(!b)return;
+    const r=lbStuRows.find(x=>x&&x.aa&&String(x.aa.eid)===String(b.dataset.eid));if(!r||!r.stu)return;
+    try{GM_setValue('sb_stu_pending',Object.assign({ts:Date.now()},r.stu));}catch(err){console.warn('[SB-STU] could not store the request:',err&&err.message);}
+    window.open('https://atoz.amazon.work/engage/conversation-hub/employee/'+encodeURIComponent(r.stu.eid)+'/overview','_blank');
+}
+// Runs on atoz.amazon.work (see the run-context branch). Only acts on a fresh (< 10 min) request for the employee on screen.
+// Clicks Log ADAPT -> Seek-To-Understand (STU), fills Incident date / time (break end) and Incident details. Never saves.
+function sbRunStuHelper(){
+    const fresh=p=>p&&p.eid&&(Date.now()-(p.ts||0)<10*60000);
+    let p0=null;try{p0=GM_getValue('sb_stu_pending',null);}catch(e){}
+    if(!fresh(p0))return;
+    let started=false;
+    const tryStart=()=>{
+        if(started)return true;
+        const m=location.pathname.match(/\/engage\/conversation-hub\/employee\/(\d+)/);
+        let p=null;try{p=GM_getValue('sb_stu_pending',null);}catch(e){}
+        if(!m||!fresh(p)||String(p.eid)!==m[1])return false;
+        started=true;try{GM_setValue('sb_stu_pending',null);}catch(e){}   // one use only
+        stuRun(p);return true;
+    };
+    if(tryStart())return;
+    let n=0;const iv=setInterval(()=>{if(tryStart()||++n>90)clearInterval(iv);},1000);   // Engage may route after sign-in
+    function stuRun(p){
+        const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+        const vis=e=>!!(e&&(e.offsetWidth||e.offsetHeight||(e.getClientRects&&e.getClientRects().length)));
+        const waitFor=async(fn,ms)=>{const t=Date.now();while(Date.now()-t<ms){try{const v=fn();if(v)return v;}catch(e){}await sleep(300);}return null;};
+        // panel (text only via textContent)
+        const box=document.createElement('div');
+        box.style.cssText='position:fixed;right:14px;bottom:14px;z-index:2147483646;width:360px;background:#fff;color:#111;border:2px solid #232f3e;border-radius:8px;box-shadow:0 6px 20px #0006;font:12px Arial,sans-serif;';
+        const head=document.createElement('div');head.style.cssText='background:#232f3e;color:#fff;padding:6px 10px;display:flex;justify-content:space-between;align-items:center;font-weight:700;';
+        head.textContent='Sync Board \u00b7 STU for '+(p.name||p.eid);
+        const x=document.createElement('button');x.textContent='\u2715';x.style.cssText='background:none;border:0;color:#fff;cursor:pointer;font-size:14px;';x.onclick=()=>box.remove();head.appendChild(x);
+        const body=document.createElement('div');body.style.cssText='padding:8px 10px;';
+        const log=document.createElement('div');log.style.cssText='margin-bottom:6px;';
+        box.appendChild(head);box.appendChild(body);body.appendChild(log);
+        const say=(t,ok)=>{const d=document.createElement('div');d.textContent=(ok===true?'\u2713 ':ok===false?'\u2717 ':'\u2026 ')+t;d.style.color=ok===false?'#c62828':ok===true?'#2e7d32':'#555';log.appendChild(d);};
+        const copyRow=(label,val)=>{
+            const r=document.createElement('div');r.style.cssText='display:flex;gap:6px;align-items:flex-start;margin:3px 0;';
+            const l=document.createElement('b');l.textContent=label;l.style.minWidth='62px';
+            const v=document.createElement('span');v.textContent=val;v.style.cssText='flex:1;white-space:pre-wrap;';
+            const c=document.createElement('button');c.textContent='Copy';c.style.cssText='font-size:10px;padding:1px 6px;cursor:pointer;';
+            c.onclick=()=>{try{GM_setClipboard(val);}catch(e){try{navigator.clipboard.writeText(val);}catch(_){}}c.textContent='Copied';};
+            r.appendChild(l);r.appendChild(v);r.appendChild(c);body.appendChild(r);
+        };
+        copyRow('Date',p.date||'');copyRow('Time',p.time||'');copyRow('Details',p.details||'');
+        const note=document.createElement('div');note.textContent='Review the form, then click Save yourself. Nothing is saved automatically.';note.style.cssText='margin-top:6px;color:#7a5c00;font-weight:700;';body.appendChild(note);
+        document.body.appendChild(box);
+        const setVal=(el,v)=>{
+            const proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
+            const s=Object.getOwnPropertyDescriptor(proto,'value').set;
+            el.focus();s.call(el,v);
+            el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));el.blur();
+        };
+        const fieldFor=txt=>{
+            const lab=Array.from(document.querySelectorAll('label,span,div,p')).find(e=>vis(e)&&(e.textContent||'').trim()===txt);
+            if(!lab)return null;
+            if(lab.htmlFor){const i=document.getElementById(lab.htmlFor);if(i)return i;}
+            let n=lab;for(let k=0;k<5&&n;k++){n=n.parentElement;const i=n&&n.querySelector('input');if(i)return i;}
+            return null;
+        };
+        const fillDT=(label,kind)=>{
+            const el=fieldFor(label);if(!el){say(label+': field not found, use Copy',false);return;}
+            let v=kind==='date'?p.date:p.time;
+            if(el.type==='date'&&kind==='date'){const m=String(p.date).match(/(\d+)\/(\d+)\/(\d+)/);if(m)v=m[3]+'-'+m[1].padStart(2,'0')+'-'+m[2].padStart(2,'0');}
+            try{setVal(el,v);say(label+' = '+v,true);}catch(e){say(label+': could not fill, use Copy',false);}
+        };
+        (async()=>{
+            say('Opening Log ADAPT');
+            const btn=await waitFor(()=>{const b=document.querySelector('[data-testid="log-adapt-button"]');return vis(b)?b:null;},30000);
+            if(!btn){say('Log ADAPT button not found. Open Log ADAPT > Seek-To-Understand yourself and use Copy',false);return;}
+            btn.click();
+            const item=await waitFor(()=>{const all=Array.from(document.querySelectorAll('[role="menuitem"],li,button,a,div,span')).filter(e=>vis(e)&&/^Seek-To-Understand\s*\(STU\)$/i.test((e.textContent||'').trim()));return all.length?all[all.length-1]:null;},8000);
+            if(!item){say('Seek-To-Understand (STU) not found in the menu',false);return;}
+            (item.closest('[role="menuitem"],button,li,a')||item).click();
+            say('Seek-To-Understand opened',true);
+            const ta=await waitFor(()=>{const t=document.querySelector('textarea[placeholder*="STU conversation" i]')||Array.from(document.querySelectorAll('textarea')).find(vis);return t&&vis(t)?t:null;},15000);
+            if(!ta){say('STU form not found, use Copy',false);return;}
+            await sleep(600);
+            fillDT('Incident date','date');
+            fillDT('Incident time','time');
+            try{setVal(ta,p.details||'');say('Incident details filled',true);}catch(e){say('Incident details: could not fill, use Copy',false);}
+        })();
+    }
 }
 let lbRunning=false;
 async function fetchLateBreaks(){
@@ -16835,11 +16945,23 @@ async function fetchLateBreaks(){
             rowsBy[hit.key].push(r);
         });
         paths.forEach(p=>rowsBy[p.key].sort((a,b)=>b.dur-a.dur||a.aa.name.localeCompare(b.aa.name)));
-        let html='';
+        // (16.2.0) STU prefill per late break: incident date / time = when the break ended; details = the leader template.
+        const lbAllot=((brk.eh*60+brk.em)-(brk.sh*60+brk.sm)+1440)%1440||30;
+        found.forEach(r=>{
+            const m=String(r.end||'').match(/(\d{1,2})\/(\d{1,2})-(\d{1,2}):(\d{2})/);
+            let y=sDate.getFullYear();if(m&&+m[1]<sDate.getMonth()+1)y++;
+            const mins=Math.round(r.dur/60),extra=Math.max(0,mins-lbAllot);
+            r.stu={eid:r.aa.eid,name:r.aa.name,login:r.aa.login||'',
+                date:m?String(m[1]).padStart(2,'0')+'/'+String(m[2]).padStart(2,'0')+'/'+y:'',
+                time:m?String(m[3]).padStart(2,'0')+':'+m[4]:'',
+                details:'AA had a late break of '+mins+' minutes vs the allotted break time of '+lbAllot+' minutes for second break for extra time of '+extra+' minutes.\n\nYou stated "Put what the AA stated"'};
+        });
+        lbStuRows=found;        let html='';
         if(errs.length)html+='<div style="padding:6px 0;color:#c62828;">'+lbEsc(errs.join(' | '))+'</div>';
         if(noSegs===all.length)html+='<div style="padding:6px 0;color:#c62828;font-weight:700;">Could not read any time bars from the time-details pages, so these results are not reliable.</div>';
         paths.forEach(p=>{const checked=all.filter(a=>a.in[p.key]).length;html+=lbSectionHtml(p.label,checked,rowsBy[p.key],failedBy[p.key]);});
         content.innerHTML=html;
+        content.onclick=lbStuClick;   // (16.2.0) STU buttons
         lbStatus('\u2713 Complete \u2014 '+found.length+' late break'+(found.length===1?'':'s')+' \u00b7 '+new Date().toLocaleTimeString(),'success');
     }catch(err){
         console.error('[SB-LateBreaks] error:',err);
